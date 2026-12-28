@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#12151c">
+  <meta name="description" content="GoSoviet 个人桌游收藏、规则书、TTS 卡牌与物理规格数据库">
+  <title>GoSoviet 桌游库</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="tabs" role="tablist" aria-label="主视图">
+        <button class="tab active" data-view="shelf" role="tab" aria-selected="true">桌游架</button>
+        <button class="tab" data-view="collection" role="tab" aria-selected="false">收藏总表</button>
+        <button class="tab" data-view="physical" role="tab" aria-selected="false">物理与卡牌</button>
+      </div>
+      <div class="topbar-actions">
+        <span id="modeBadge" class="mode-badge" title="当前数据源状态">加载中</span>
+        <button id="authBtn" class="btn btn-auth" type="button">登录</button>
+      </div>
+    </div>
+
+    <div class="filterbar">
+      <div class="search-wrap">
+        <input id="searchInput" type="search" placeholder="搜索中文名、英文名、BGG ID、位置、标签…" autocomplete="off">
+      </div>
+      <div class="filters">
+        <select id="filterPlayers" aria-label="最佳人数">
+          <option value="">人数</option>
+          <option value="2">2 人</option>
+          <option value="3">3 人</option>
+          <option value="4">4 人</option>
+          <option value="5">5+ 人</option>
+        </select>
+        <select id="filterDiff" aria-label="上手难度">
+          <option value="">难度</option>
+          <option value="easy">简单</option>
+          <option value="medium">中等</option>
+          <option value="hard">困难</option>
+        </select>
+        <select id="filterRank" aria-label="BGG 排名">
+          <option value="">排名</option>
+          <option value="100内">100 内</option>
+          <option value="100-500">100-500</option>
+          <option value="500-1000">500-1000</option>
+          <option value="1000-4000">1000-4000</option>
+          <option value="4000+">4000+</option>
+        </select>
+        <select id="filterLocation" aria-label="存放位置">
+          <option value="">位置</option>
+        </select>
+        <select id="filterData" aria-label="资料筛选">
+          <option value="">全部资料</option>
+          <option value="own">仅已拥有</option>
+          <option value="rulebooks">有规则书</option>
+          <option value="tts">有 TTS 卡图</option>
+          <option value="physical">已录物理规格</option>
+          <option value="no-physical">待录物理规格</option>
+          <option value="models3d">有 3D 模型</option>
+        </select>
+        <button id="clearFiltersBtn" class="btn btn-ghost btn-sm" type="button" hidden>重置</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="bannerBar" class="banner-bar" hidden></div>
+
+  <main class="main-content">
+    <!-- 桌游架视图 -->
+    <section id="view-shelf" class="view active">
+      <div id="shelfMobileBucketBar" class="mobile-bucket-bar" aria-label="分类筛选"></div>
+      <div id="shelfGrid" class="shelf-grid"></div>
+    </section>
+
+    <!-- 收藏总表视图 -->
+    <section id="view-collection" class="view">
+      <div class="collection-toolbar">
+        <div id="collectionStats" class="stat-chips"></div>
+        <div class="collection-controls">
+          <select id="sortSelect" aria-label="排序方式">
+            <option value="rank">按 BGG 排名</option>
+            <option value="name">按名称</option>
+            <option value="weight">按复杂度 ↓</option>
+            <option value="year">按年份 ↓</option>
+            <option value="updated">按更新时间 ↓</option>
+          </select>
+          <button id="exportJsonBtn" class="btn btn-ghost btn-sm" type="button" hidden>导出 JSON</button>
+          <button id="addGameBtn" class="btn btn-primary btn-sm" type="button" hidden>＋ 新增桌游</button>
+        </div>
+      </div>
+      <div id="collectionList" class="collection-list"></div>
+    </section>
+
+    <!-- 物理与卡牌总览视图 -->
+    <section id="view-physical" class="view">
+      <div id="physicalDashboard" class="physical-dashboard"></div>
+      <div class="physical-toolbar">
+        <div id="physicalFilterChips" class="chip-group"></div>
+      </div>
+      <div id="physicalGrid" class="physical-grid"></div>
+    </section>
+  </main>
+
+  <!-- 桌游详情与编辑抽屉/弹窗 -->
+  <div id="detailOverlay" class="modal-overlay" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <img id="detailCover" class="detail-cover" alt="" hidden>
+          <div>
+            <h2 id="detailTitle">桌游详情</h2>
+            <p id="detailSubtitle" class="detail-subtitle"></p>
+          </div>
+        </div>
+        <button id="closeDetailBtn" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="subtabs" role="tablist" aria-label="详情标签">
+        <button class="subtab active" data-subtab="overview" role="tab">概览与收藏</button>
+        <button class="subtab" data-subtab="rules" role="tab">规则书与资料</button>
+        <button class="subtab" data-subtab="physical" role="tab">物理规格与配件</button>
+        <button class="subtab" data-subtab="cards" role="tab">卡牌与 3D 模型</button>
+      </div>
+
+      <div id="detailBody" class="modal-body"></div>
+
+      <div id="detailFooter" class="modal-footer" hidden>
+        <button id="deleteGameBtn" class="btn btn-danger btn-sm" type="button">删除</button>
+        <div class="footer-right">
+          <span id="saveStatus" class="save-status"></span>
+          <button id="saveGameBtn" class="btn btn-primary" type="button">保存修改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新增桌游弹窗 -->
+  <div id="addOverlay" class="modal-overlay" hidden>
+    <div class="modal-sheet modal-sheet-sm" role="dialog" aria-modal="true" aria-labelledby="addTitle">
+      <div class="modal-header">
+        <h2 id="addTitle">新增桌游</h2>
+        <button id="closeAddBtn" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <form id="addForm" class="modal-body form-grid">
+        <label class="field span-2">
+          <span>中文名 / 显示名 *</span>
+          <input name="name" required placeholder="例如：勃艮第城堡">
+        </label>
+        <label class="field span-2">
+          <span>英文原名</span>
+          <input name="enName" placeholder="例如：The Castles of Burgundy">
+        </label>
+        <label class="field">
+          <span>BGG ID（可选）</span>
+          <input name="bggId" type="number" min="0" placeholder="84876">
+        </label>
+        <label class="field">
+          <span>出版年份</span>
+          <input name="year" type="number" min="1900" max="2035" placeholder="2011">
+        </label>
+        <label class="field">
+          <span>分类</span>
+          <select name="bucket">
+            <option value="euro">德式</option>
+            <option value="ameri">美式</option>
+            <option value="party">聚会</option>
+            <option value="wargame">战棋</option>
+            <option value="family">家庭</option>
+            <option value="other">未分类</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>难度</span>
+          <select name="difficulty">
+            <option value="easy">简单</option>
+            <option value="medium" selected>中等</option>
+            <option value="hard">困难</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>状态</span>
+          <select name="status">
+            <option value="own" selected>已拥有</option>
+            <option value="want">想玩/想买</option>
+            <option value="">未标记</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>存放位置</span>
+          <input name="location" placeholder="客厅 / 卧室">
+        </label>
+        <label class="field span-2">
+          <span>备注</span>
+          <textarea name="notes" rows="2" placeholder="版本、扩充、牌套备注…"></textarea>
+        </label>
+        <div class="span-2 form-actions">
+          <button type="button" id="cancelAddBtn" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">创建并打开详情</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

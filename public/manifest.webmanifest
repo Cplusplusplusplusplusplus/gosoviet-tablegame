@@ -1,0 +1,10 @@
+{
+  "name": "GoSoviet 桌游库",
+  "short_name": "GoSoviet",
+  "description": "个人桌游收藏、规则书、卡牌与物理规格数据库",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#12151c",
+  "theme_color": "#12151c",
+  "lang": "zh-CN"
+}

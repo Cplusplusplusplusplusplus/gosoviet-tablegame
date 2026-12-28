@@ -1,0 +1,10 @@
+# Keep node_modules/ and public/ (covers + data) for Starter Tier --no-build direct upload!
+.git/
+.gitignore
+.env
+.env.*
+*.log
+scripts/
+*.md
+__pycache__/
+*.pyc

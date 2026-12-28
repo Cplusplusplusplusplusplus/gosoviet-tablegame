@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-28T15:37:07Z",
+  "totalGames": 408,
+  "ownedGames": 389,
+  "coversExported": 379,
+  "coversMissing": 29,
+  "coversTotalMB": 6.23,
+  "driveMatched": 349,
+  "ttsMatched": 279,
+  "gamesWithRulebooks": 156,
+  "rulebooksTotal": 298,
+  "models3dTotal": 1,
+  "seedSizeKB": 853.7,
+  "locations": [
+    "卧室",
+    "客厅",
+    "珺和府",
+    "袋子"
+  ]
+}
