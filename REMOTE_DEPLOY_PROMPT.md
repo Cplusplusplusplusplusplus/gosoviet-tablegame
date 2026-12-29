@@ -20,7 +20,7 @@
 
 4. 自定义域名与验证：
    - 尝试映射自定义域名 gosoviettablegame.cloud.run（如已被占用，备选 gosoviet-tablegame.cloud.run 或 gosovietgames.cloud.run，请先告知我确认）。
-   - 部署完成后验证 /api/health 返回 mode: "firestore"、首页正常加载 408 款种子数据且 WebP 封面可访问（HTTP 200）。
+   - 部署完成后验证 /api/health 返回 mode: "firestore"、首页正常加载 408 款种子数据且 WebP 封面可访问（HTTP 200），同时验证 /unbox/（3D 开盒摆桌展厅）与 /unbox/manifest.json 可正常访问。
    - 验证完成后把最终网址发给我，我将用 legalhighgakki@gmail.com 登录并在网页顶部点击「一键导入种子数据到 Firestore」。
 ```
 

@@ -1,0 +1,47 @@
+{
+  "count": 3,
+  "games": [
+    {
+      "slug": "through-the-ages-a-new-story-of-civilization",
+      "drive_id": "10cpSYHY97K5fidOrySkNca_9xXWW-QKN",
+      "bgg_id": 0,
+      "name_zh": "历史巨轮：新文明的诞生",
+      "name_en": "Through the Ages: A New Story of Civilization",
+      "data_source": "TTS+PDF",
+      "bom_count": 5,
+      "cards_count": 505,
+      "boards_count": 11,
+      "tokens_count": 27,
+      "url": "/unbox/games/through-the-ages-a-new-story-of-civilization.html?autounbox=1",
+      "size_kb": 7096.2
+    },
+    {
+      "slug": "don-t-go-in-there",
+      "drive_id": "1nGTJMXjY74-T20vtpnkm-e9PGJ-ouTO7",
+      "bgg_id": 0,
+      "name_zh": "别进去",
+      "name_en": "Don't Go In There",
+      "data_source": "TTS+PDF",
+      "bom_count": 5,
+      "cards_count": 76,
+      "boards_count": 9,
+      "tokens_count": 3,
+      "url": "/unbox/games/don-t-go-in-there.html?autounbox=1",
+      "size_kb": 2247.5
+    },
+    {
+      "slug": "princess-jing",
+      "drive_id": "1iWhu1_he-vF8szrwTIx0rqhZYkK3YHhj",
+      "bgg_id": 218179,
+      "name_zh": "景公主",
+      "name_en": "Princess Jing",
+      "data_source": "PDF+Web(无TTS)",
+      "bom_count": 8,
+      "cards_count": 0,
+      "boards_count": 4,
+      "tokens_count": 26,
+      "url": "/unbox/games/princess-jing.html?autounbox=1",
+      "size_kb": 651.8
+    }
+  ]
+}

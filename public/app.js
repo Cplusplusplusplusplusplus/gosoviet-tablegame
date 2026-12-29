@@ -28,6 +28,9 @@ const state = {
   firestoreEmpty: false,
   games: [],
   meta: null,
+  unboxGames: [],
+  unboxByDrive: new Map(),
+  unboxByBgg: new Map(),
   activeView: 'shelf',
   activeMobileBucket: 'all',
   physicalFilter: 'all',
@@ -107,6 +110,30 @@ function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+function findUnboxEntry(g) {
+  if (!g) return null;
+  if (g.gdriveFolderUrl) {
+    const m = String(g.gdriveFolderUrl).match(/\/folders\/([^/?#]+)/);
+    if (m && state.unboxByDrive.has(m[1])) return state.unboxByDrive.get(m[1]);
+  }
+  const bgg = Number(g.bggId || 0);
+  if (bgg && state.unboxByBgg.has(bgg)) return state.unboxByBgg.get(bgg);
+  return null;
+}
+
+function renderUnboxCallout(g) {
+  const u = findUnboxEntry(g);
+  if (!u) return '';
+  return `
+    <div class="unbox-callout">
+      <div>
+        <strong>3D 开盒摆桌物理图鉴已上线</strong>
+        <span>含 ${u.bom_count} 类规则书配件 · ${u.cards_count} 张卡 · ${u.boards_count} 块实寸版图 · ${u.tokens_count} 枚实物指示物（支持单卡 3D 翻转）</span>
+      </div>
+      <a class="btn btn-primary btn-sm" href="${esc(u.url)}">打开 3D 开盒图鉴 →</a>
+    </div>`;
+}
+
 /* ─── Local Preview Storage Helpers ─── */
 function loadPreviewOverrides() {
   try {
@@ -149,15 +176,26 @@ function applyPreviewLocalChanges(seedGames) {
 async function init() {
   bindEvents();
   try {
-    const [cfgRes, metaRes] = await Promise.all([
+    const [cfgRes, metaRes, unboxRes] = await Promise.all([
       fetch('/api/config', { cache: 'no-store' }),
       fetch('/data/meta.json').catch(() => null),
+      fetch('/unbox/manifest.json').catch(() => null),
     ]);
     const cfg = await cfgRes.json();
     state.adminEmail = (cfg.adminEmail || state.adminEmail).toLowerCase();
     state.firebaseConfig = cfg.firebaseConfig || null;
     state.mode = cfg.mode === 'firestore' && state.firebaseConfig ? 'firestore' : 'preview';
     if (metaRes && metaRes.ok) state.meta = await metaRes.json();
+    if (unboxRes && unboxRes.ok) {
+      const um = await unboxRes.json();
+      state.unboxGames = Array.isArray(um.games) ? um.games : [];
+      state.unboxByDrive = new Map();
+      state.unboxByBgg = new Map();
+      for (const item of state.unboxGames) {
+        if (item.drive_id) state.unboxByDrive.set(item.drive_id, item);
+        if (item.bgg_id) state.unboxByBgg.set(Number(item.bgg_id), item);
+      }
+    }
   } catch (err) {
     console.warn('config load failed, falling back to preview mode:', err);
     state.mode = 'preview';
@@ -586,6 +624,7 @@ function renderPhysical() {
 
   const pFilters = [
     { id: 'all', label: '全部' },
+    { id: 'has-unbox', label: `3D 开盒图鉴 (${state.unboxGames.length})` },
     { id: 'missing-phy', label: '待录物理规格' },
     { id: 'has-phy', label: '已录物理规格' },
     { id: 'has-tts', label: '有 TTS 卡图' },
@@ -594,7 +633,7 @@ function renderPhysical() {
   const chips = $('#physicalFilterChips');
   chips.innerHTML = pFilters.map((f) =>
     `<button class="chip-btn ${state.physicalFilter === f.id ? 'active' : ''}" data-pf="${f.id}" type="button">${f.label}</button>`
-  ).join('');
+  ).join('') + `<a class="btn btn-sm" style="margin-left:auto" href="/unbox/">进入 3D 开盒展厅 →</a>`;
   $$('.chip-btn', chips).forEach((btn) => {
     btn.addEventListener('click', () => {
       state.physicalFilter = btn.dataset.pf;
@@ -603,6 +642,7 @@ function renderPhysical() {
   });
 
   let list = sortGames(getFilteredGames());
+  if (state.physicalFilter === 'has-unbox') list = list.filter((g) => Boolean(findUnboxEntry(g)));
   if (state.physicalFilter === 'missing-phy') list = list.filter((g) => !hasPhysicalSpecs(g));
   if (state.physicalFilter === 'has-phy') list = list.filter(hasPhysicalSpecs);
   if (state.physicalFilter === 'has-tts') list = list.filter((g) => g.ttsData && g.ttsData.hasTts);
@@ -615,8 +655,10 @@ function renderPhysical() {
   }
   grid.innerHTML = list.slice(0, 120).map((g) => {
     const p = g.physical || {};
+    const unbox = findUnboxEntry(g);
     const sleeveCount = Array.isArray(p.sleeveSpecs) ? p.sleeveSpecs.reduce((s, x) => s + (Number(x.count) || 0), 0) : 0;
     const pills = [];
+    if (unbox) pills.push(`<span class="pill unbox">3D 开盒 · ${unbox.cards_count} 卡</span>`);
     if (p.boxDimsMm) pills.push(`<span class="pill phy">${esc(p.boxDimsMm)} mm</span>`);
     if (sleeveCount) pills.push(`<span class="pill phy">牌套 ${sleeveCount}</span>`);
     if (g.ttsData && g.ttsData.hasTts) {
@@ -716,6 +758,7 @@ function renderOverviewTab(g, editable) {
   if (g.gdriveFolderUrl) extLinks.push(`<a class="btn btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">Google Drive 目录 ↗</a>`);
 
   return `
+    ${renderUnboxCallout(g)}
     <div class="kv-grid">${kvs.map((x) => `<div class="kv-box"><div class="kv-k">${x.k}</div><div class="kv-v">${esc(x.v)}</div></div>`).join('')}</div>
     ${extLinks.length ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">${extLinks.join('')}</div>` : ''}
     <div class="section-block">
@@ -880,6 +923,7 @@ function renderPhysicalTab(g, editable) {
   const totalSleeves = sleeves.reduce((s, x) => s + (Number(x.count) || 0), 0);
 
   return `
+    ${renderUnboxCallout(g)}
     <div class="section-block">
       <div class="section-title-row"><h3 class="section-title">盒规与收纳参数</h3></div>
       <div class="form-grid">
@@ -1238,10 +1282,10 @@ async function handleAddSubmit(ev) {
 
 /* ─── Events ─── */
 function bindEvents() {
-  $$('.tab').forEach((btn) => {
+  $$('.tab[data-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeView = btn.dataset.view;
-      $$('.tab').forEach((t) => {
+      $$('.tab[data-view]').forEach((t) => {
         const on = t === btn;
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', on ? 'true' : 'false');

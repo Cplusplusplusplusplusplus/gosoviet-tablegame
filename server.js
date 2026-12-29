@@ -87,6 +87,16 @@ app.use('/data', express.static(path.join(PUBLIC_DIR, 'data'), {
   maxAge: '5m',
 }));
 
+// 3D Unboxing Showroom (/unbox and /unbox/games/*.html)
+app.get(['/unbox', '/unbox/'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(PUBLIC_DIR, 'unbox', 'index.html'));
+});
+
+app.use('/unbox', express.static(path.join(PUBLIC_DIR, 'unbox'), {
+  maxAge: '10m',
+}));
+
 // Prevent direct serving of index.html with stale cache
 app.use(express.static(PUBLIC_DIR, {
   index: false,
