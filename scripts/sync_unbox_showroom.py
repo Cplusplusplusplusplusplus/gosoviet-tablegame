@@ -373,9 +373,19 @@ def main() -> None:
         old.unlink()
 
     total_library_count = 408
+    seed_bgg_by_drive: Dict[str, int] = {}
     if SEED_JSON.exists():
         try:
-            total_library_count = len(json.loads(SEED_JSON.read_text(encoding="utf-8")))
+            seed_list = json.loads(SEED_JSON.read_text(encoding="utf-8"))
+            total_library_count = len(seed_list)
+            for sg in seed_list:
+                did = sg.get("gdriveFolderId") or ""
+                if not did and sg.get("gdriveFolderUrl"):
+                    mm = re.search(r"/folders/([^/?#]+)", str(sg["gdriveFolderUrl"]))
+                    if mm:
+                        did = mm.group(1)
+                if did and sg.get("bggId"):
+                    seed_bgg_by_drive[did] = int(sg["bggId"])
         except Exception:
             pass
 
@@ -411,7 +421,7 @@ def main() -> None:
         rec = {
             "slug": slug,
             "drive_id": drive_id,
-            "bgg_id": int(g.get("bgg_id") or 0),
+            "bgg_id": int(g.get("bgg_id") or 0) or seed_bgg_by_drive.get(drive_id, 0),
             "name_zh": g.get("name_zh") or d.name,
             "name_en": g.get("name_en") or "",
             "data_source": g.get("data_source") or "",

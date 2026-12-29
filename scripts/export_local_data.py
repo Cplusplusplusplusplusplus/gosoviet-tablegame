@@ -427,7 +427,7 @@ def main() -> None:
             "weight": g.get("weight"),
             "bggRating": g.get("bgg_rating"),
             "coverUrl": cover_url,
-            "bucket": str(shelf.get("bucket") or "other"),
+            "bucket": "ameri" if str(shelf.get("bucket") or "") == "american" else str(shelf.get("bucket") or "other"),
             "difficulty": str(shelf.get("difficulty") or ""),
             "rank": shelf.get("rank_real") or shelf.get("rank") or None,
             "rankBucket": str(shelf.get("rank_bucket") or ""),

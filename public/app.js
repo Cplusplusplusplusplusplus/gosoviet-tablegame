@@ -102,8 +102,14 @@ function formatBytes(bytes) {
   return `${(b / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function normalizeBucket(id) {
+  if (id === 'american') return 'ameri';
+  return BUCKETS.some((b) => b.id === id) ? id : 'other';
+}
+
 function bucketMeta(id) {
-  return BUCKETS.find((b) => b.id === id) || BUCKETS[BUCKETS.length - 1];
+  const norm = normalizeBucket(id);
+  return BUCKETS.find((b) => b.id === norm) || BUCKETS[BUCKETS.length - 1];
 }
 
 function clone(obj) {
@@ -227,7 +233,9 @@ async function initFirebase() {
     ]);
     const app = appMod.initializeApp(state.firebaseConfig);
     const auth = authMod.getAuth(app);
-    const db = fsMod.getFirestore(app);
+    const db = state.firebaseConfig.firestoreDatabaseId
+      ? fsMod.getFirestore(app, state.firebaseConfig.firestoreDatabaseId)
+      : fsMod.getFirestore(app);
     state.fb = { auth, db, authMod, fsMod };
 
     authMod.onAuthStateChanged(auth, async (user) => {
@@ -256,7 +264,10 @@ async function loadFirestoreGames() {
       state.games = await fetchSeedGames();
     } else {
       state.firestoreEmpty = false;
-      state.games = snap.docs.map((d) => ({ ...d.data(), docId: d.id }));
+      state.games = snap.docs.map((d) => {
+        const data = d.data();
+        return { ...data, bucket: normalizeBucket(data.bucket), docId: d.id };
+      });
     }
   } catch (err) {
     console.error('Firestore read failed:', err);
@@ -294,6 +305,67 @@ async function seedAllToFirestore() {
     console.error('seed failed:', err);
     showToast(`导入失败：${err.message}`, 4000);
     if (btn) { btn.disabled = false; btn.textContent = '一键导入种子数据到 Firestore'; }
+  }
+}
+
+async function syncSeedUpdatesToFirestore() {
+  if (!state.fb || !isAdmin()) return;
+  const btn = $('#syncSeedFirestoreBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+  try {
+    const seed = await fetchSeedGames();
+    const { db, fsMod } = state.fb;
+    const existingById = new Map(state.games.map((g) => [g.docId, g]));
+    const redirects = (state.meta && state.meta.legacyDocIdRedirects) || {};
+
+    // Merge latest bucket/bggId/enName/coverUrl into Firestore while preserving any manual user edits
+    const ops = [];
+    for (const s of seed) {
+      const cur = existingById.get(s.docId);
+      const merged = cur ? {
+        ...s,
+        ...cur,
+        docId: s.docId,
+        bggId: s.bggId || cur.bggId || null,
+        enName: cur.enName || s.enName || '',
+        coverUrl: s.coverUrl || cur.coverUrl || '',
+        bucket: normalizeBucket(s.bucket),
+        private: Boolean(cur.private),
+        status: cur.status || s.status || '',
+        location: cur.location || s.location || '',
+        updatedAt: new Date().toISOString(),
+      } : { ...s, bucket: normalizeBucket(s.bucket), private: Boolean(s.private) };
+      ops.push({ type: 'set', docId: s.docId, data: merged });
+    }
+    // Clean up legacy name-* docs that have been migrated/merged into canonical bgg-* docs
+    for (const oldId of Object.keys(redirects)) {
+      if (existingById.has(oldId)) {
+        ops.push({ type: 'delete', docId: oldId });
+      }
+    }
+
+    const chunkSize = 350;
+    for (let i = 0; i < ops.length; i += chunkSize) {
+      const batch = fsMod.writeBatch(db);
+      for (const op of ops.slice(i, i + chunkSize)) {
+        const ref = fsMod.doc(db, 'games', op.docId);
+        if (op.type === 'set') batch.set(ref, op.data);
+        else batch.delete(ref);
+      }
+      await batch.commit();
+      if (btn) btn.textContent = `同步中 ${Math.min(i + chunkSize, ops.length)}/${ops.length}…`;
+    }
+    if (state.meta) {
+      await fsMod.setDoc(fsMod.doc(db, 'meta', 'summary'), state.meta, { merge: true });
+    }
+    await loadFirestoreGames();
+    renderAll();
+    showToast(`已同步 ${seed.length} 款最新分类与 BGG ID 到 Firestore`);
+  } catch (err) {
+    console.error('sync seed failed:', err);
+    showToast(`同步失败：${err.message}`, 4000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '同步最新分类/BGG ID 到云端'; }
   }
 }
 
@@ -425,6 +497,20 @@ function renderBanner() {
         showToast('已重置为原始导出数据');
       });
     }
+  } else if (state.mode === 'firestore' && isAdmin() && state.meta) {
+    const redirects = state.meta.legacyDocIdRedirects || {};
+    const needsSync = state.games.some((g) => g.bucket === 'american' || Object.prototype.hasOwnProperty.call(redirects, g.docId));
+    if (needsSync) {
+      bar.hidden = false;
+      bar.className = 'banner-bar';
+      bar.innerHTML = `<span>检测到云端数据有旧分类或待补齐 BGG ID 的条目（已保留你的手工编辑）。</span>
+        <button id="syncSeedFirestoreBtn" class="btn btn-primary btn-sm" type="button">同步最新分类/BGG ID 到云端</button>`;
+      const syncBtn = $('#syncSeedFirestoreBtn');
+      if (syncBtn) syncBtn.addEventListener('click', syncSeedUpdatesToFirestore);
+    } else {
+      bar.hidden = true;
+      bar.innerHTML = '';
+    }
   } else {
     bar.hidden = true;
     bar.innerHTML = '';
@@ -458,7 +544,7 @@ function renderShelf() {
   const filtered = sortGames(getFilteredGames());
   const byBucket = new Map(BUCKETS.map((b) => [b.id, []]));
   for (const g of filtered) {
-    const bid = byBucket.has(g.bucket) ? g.bucket : 'other';
+    const bid = normalizeBucket(g.bucket);
     byBucket.get(bid).push(g);
   }
 
@@ -688,6 +774,7 @@ function openDetail(docId, subtab = 'overview') {
   if (!g) return;
   state.selectedId = docId;
   state.selectedDraft = clone(g);
+  state.selectedDraft.bucket = normalizeBucket(state.selectedDraft.bucket);
   state.selectedDraft.physical = state.selectedDraft.physical || { boxDimsMm: '', weightGrams: null, sleeveSpecs: [], storageNotes: '', componentSummary: '' };
   state.selectedDraft.components = state.selectedDraft.components || [];
   state.selectedDraft.models3d = state.selectedDraft.models3d || [];
@@ -807,6 +894,10 @@ function renderOverviewTab(g, editable) {
           <span>版本 / 语言</span>
           <input data-field="edition" value="${esc(g.edition || '')}" placeholder="中文版 / 典藏版" ${d}>
         </label>
+        <label class="field">
+          <span>BGG ID</span>
+          <input data-field="bggId" type="number" min="0" value="${esc(g.bggId ?? '')}" placeholder="例如：182028" ${d}>
+        </label>
         <div class="span-2 check-row">
           <label class="check-item"><input type="checkbox" data-check="sleeves" ${g.sleeves ? 'checked' : ''} ${d}> 已套牌套</label>
           <label class="check-item"><input type="checkbox" data-check="organizer" ${g.organizer ? 'checked' : ''} ${d}> 有收纳内衬</label>
@@ -835,6 +926,7 @@ function bindOverviewInputs(g, root) {
     el.addEventListener('input', () => {
       const k = el.dataset.field;
       if (k === 'quantity') g[k] = Number(el.value) || 0;
+      else if (k === 'bggId') g[k] = Number(el.value) > 0 ? Number(el.value) : null;
       else g[k] = el.value;
       if (k === 'zhName' && el.value.trim()) g.name = el.value.trim();
     });
@@ -1155,6 +1247,8 @@ function bindCardsInputs(g, root) {
 async function saveCurrentDraft() {
   if (!isAdmin() || !state.selectedDraft) return;
   const g = state.selectedDraft;
+  g.private = Boolean(g.private);
+  g.bucket = normalizeBucket(g.bucket);
   g.updatedAt = new Date().toISOString();
   g.physical.sleeveSpecs = (g.physical.sleeveSpecs || []).filter((s) => s.sizeMm || s.count || s.note);
   g.components = (g.components || []).filter((c) => c.name || c.note);
