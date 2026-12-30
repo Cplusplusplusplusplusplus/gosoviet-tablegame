@@ -525,7 +525,7 @@ function renderBanner() {
     }
   } else if (state.mode === 'firestore' && isAdmin() && state.meta) {
     const redirects = state.meta.legacyDocIdRedirects || {};
-    const dirtyRankIds = new Set(['bgg-409324', 'bgg-423151', 'bgg-421240', 'bgg-418518', 'bgg-426536']);
+    const dirtyRankIds = new Set(['bgg-409324', 'bgg-423151', 'bgg-421240', 'bgg-418518', 'bgg-426536', 'bgg-361640', 'bgg-239963']);
     const needsSync = state.games.some((g) =>
       g.bucket === 'american' ||
       Object.prototype.hasOwnProperty.call(redirects, g.docId) ||

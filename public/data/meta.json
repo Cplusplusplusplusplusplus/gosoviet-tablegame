@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-30T01:27:44Z",
+  "generatedAt": "2026-12-30T01:56:29Z",
   "totalGames": 403,
   "ownedGames": 386,
   "coversExported": 403,
@@ -11,14 +11,22 @@
   "gamesWithRulebooks": 156,
   "rulebooksTotal": 298,
   "models3dTotal": 1,
-  "seedSizeKB": 847.2,
+  "seedSizeKB": 847.6,
   "locations": [
     "卧室",
     "客厅",
     "珺和府",
     "袋子"
   ],
-  "bggBound": 397,
-  "bggMissing": 6,
-  "legacyDocIdRedirects": {}
+  "bggBound": 395,
+  "bggMissing": 8,
+  "legacyDocIdRedirects": {
+    "bgg-922": "bgg-4493",
+    "bgg-231267": "name-8",
+    "bgg-163098": "bgg-153064",
+    "bgg-395133": "bgg-9539",
+    "bgg-358896": "name-21"
+  },
+  "rankedGames": 386,
+  "unrankedGames": 17
 }
