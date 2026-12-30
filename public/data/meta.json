@@ -28,5 +28,9 @@
     "bgg-358896": "name-21"
   },
   "rankedGames": 386,
-  "unrankedGames": 17
+  "unrankedGames": 17,
+  "totalFamilies": 375,
+  "multiBoxFamilies": 23,
+  "realVisualGames": 20,
+  "internalExpansionGames": 74
 }

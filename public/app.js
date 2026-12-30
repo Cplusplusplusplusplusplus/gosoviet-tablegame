@@ -1,16 +1,17 @@
 'use strict';
 
-// The 5 Walls of the Pentagon Bookcase Room (clockwise order)
+// 5 Walls of the Pentagon Bookcase Room
 const PENTAGON_WALLS = [
-  { id: 'euro', label: '德式策略', short: '德式', color: '#7ea7cf', hex: 'var(--c-euro)' },
-  { id: 'ameri', label: '美式主题', short: '美式', color: '#d47f72', hex: 'var(--c-ameri)' },
-  { id: 'party', label: '聚会欢乐', short: '聚会', color: '#dbb768', hex: 'var(--c-party)' },
-  { id: 'wargame', label: '战棋推演', short: '战棋', color: '#7db488', hex: 'var(--c-wargame)' },
-  { id: 'family', label: '家庭轻策', short: '家庭', color: '#b392cf', hex: 'var(--c-family)' },
+  { id: 'euro', label: '德式策略', short: '德式', color: '#7ea7cf' },
+  { id: 'ameri', label: '美式主题', short: '美式', color: '#d47f72' },
+  { id: 'party', label: '聚会欢乐', short: '聚会', color: '#dbb768' },
+  { id: 'wargame', label: '战棋推演', short: '战棋', color: '#7db488' },
+  { id: 'family', label: '家庭轻策', short: '家庭', color: '#b392cf' },
 ];
 
 const DIFF_LABELS = { easy: '简单', medium: '中等', hard: '困难' };
 const STATUS_LABELS = { own: '已拥有', want: '想玩/想买', '': '收藏中' };
+const ROLE_LABELS = { base: '基础版', expansion: '扩展包', variant: '衍生·换皮' };
 const LOCAL_OVERRIDE_KEY = 'gosoviet_personal_overrides_v2';
 const LOCAL_DELETED_KEY = 'gosoviet_personal_deleted_v2';
 const LONG_PRESS_MS = 260;
@@ -24,15 +25,15 @@ const state = {
   detailCache: new Map(),
   activeView: 'shelf', // 'shelf' | 'collection' | 'detail'
   prevListView: 'shelf',
-  activeWallIdx: 0, // 0..4
+  activeWallIdx: 0,
   wallScrollPos: [0, 0, 0, 0, 0],
   editMode: false,
   filters: { q: '', players: '', diff: '', rank: '', location: '', data: '' },
   sortBy: 'rank',
-  selectedId: null,
+  selectedId: null,         // active concrete box docId
+  selectedEditionId: 'base',// active internal edition ('base' | 'exp-...')
   selectedDraft: null,
   quickInfoId: null,
-  activePileModal: null, // { type, ... }
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -47,13 +48,7 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
-function linkifySpec(str) {
-  const safe = esc(str || '');
-  return safe.replace(/(https?:\/\/[^\s<>"')）]+)/g, (url) =>
-    `<a href="${url}" target="_blank" rel="noopener" style="word-break:break-all">打开原图/资源 ↗</a>`);
-}
-
-function showToast(msg, ms = 2400) {
+function showToast(msg, ms = 2200) {
   const el = $('#toast');
   el.textContent = msg;
   el.hidden = false;
@@ -67,8 +62,7 @@ function normalizeBucket(id) {
 }
 
 function wallIndexForBucket(id) {
-  const norm = normalizeBucket(id);
-  const idx = PENTAGON_WALLS.findIndex((w) => w.id === norm);
+  const idx = PENTAGON_WALLS.findIndex((w) => w.id === normalizeBucket(id));
   return idx >= 0 ? idx : 0;
 }
 
@@ -95,21 +89,11 @@ function formatBytes(bytes) {
   return `${(b / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function formatInt(n) {
-  const x = Number(n || 0);
-  if (!x) return '—';
-  return x.toLocaleString('en-US');
-}
-
-function clone(obj) {
-  return JSON.parse(JSON.stringify(obj));
-}
+function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
 
 function findUnboxEntry(g) {
   if (!g) return null;
-  if (g.gdriveFolderId && state.unboxByDrive.has(g.gdriveFolderId)) {
-    return state.unboxByDrive.get(g.gdriveFolderId);
-  }
+  if (g.gdriveFolderId && state.unboxByDrive.has(g.gdriveFolderId)) return state.unboxByDrive.get(g.gdriveFolderId);
   if (g.gdriveFolderUrl) {
     const m = String(g.gdriveFolderUrl).match(/\/folders\/([^/?#]+)/);
     if (m && state.unboxByDrive.has(m[1])) return state.unboxByDrive.get(m[1]);
@@ -129,33 +113,21 @@ function renderCoverImg(g, cls = '') {
 }
 
 /* ─── Personal Browser Storage (Zero-Login Edits) ─── */
-function loadOverrides() {
-  try { return JSON.parse(localStorage.getItem(LOCAL_OVERRIDE_KEY) || '{}'); } catch { return {}; }
-}
-function saveOverride(docId, gameObj) {
-  const map = loadOverrides();
-  map[docId] = gameObj;
-  localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(map));
-}
-function loadDeleted() {
-  try { return new Set(JSON.parse(localStorage.getItem(LOCAL_DELETED_KEY) || '[]')); } catch { return new Set(); }
-}
+function loadOverrides() { try { return JSON.parse(localStorage.getItem(LOCAL_OVERRIDE_KEY) || '{}'); } catch { return {}; } }
+function saveOverride(docId, gameObj) { const m = loadOverrides(); m[docId] = gameObj; localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(m)); }
+function loadDeleted() { try { return new Set(JSON.parse(localStorage.getItem(LOCAL_DELETED_KEY) || '[]')); } catch { return new Set(); } }
 function markDeleted(docId) {
-  const set = loadDeleted();
-  set.add(docId);
-  localStorage.setItem(LOCAL_DELETED_KEY, JSON.stringify(Array.from(set)));
-  const map = loadOverrides();
-  delete map[docId];
-  localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(map));
+  const s = loadDeleted(); s.add(docId);
+  localStorage.setItem(LOCAL_DELETED_KEY, JSON.stringify(Array.from(s)));
+  const m = loadOverrides(); delete m[docId];
+  localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(m));
 }
 function mergeLocalEdits(seedGames) {
   const overrides = loadOverrides();
   const deleted = loadDeleted();
   const byId = new Map();
   for (const g of seedGames) {
-    if (!deleted.has(g.docId)) {
-      byId.set(g.docId, { ...g, bucket: normalizeBucket(g.bucket) });
-    }
+    if (!deleted.has(g.docId)) byId.set(g.docId, { ...g, bucket: normalizeBucket(g.bucket) });
   }
   for (const [id, ov] of Object.entries(overrides)) {
     if (!deleted.has(id)) {
@@ -166,14 +138,9 @@ function mergeLocalEdits(seedGames) {
   return Array.from(byId.values());
 }
 
-/* ─── Deep Link Routing (/game/<id> or ?game=<id>) ─── */
-function getGameLinkSlug(g) {
-  if (!g) return '';
-  return g.bggId ? String(g.bggId) : String(g.docId || '');
-}
-function getGameShareUrl(g) {
-  return `${window.location.origin}/game/${encodeURIComponent(getGameLinkSlug(g))}`;
-}
+/* ─── Deep Link Routing ─── */
+function getGameLinkSlug(g) { return !g ? '' : (g.bggId ? String(g.bggId) : String(g.docId || '')); }
+function getGameShareUrl(g) { return `${window.location.origin}/game/${encodeURIComponent(getGameLinkSlug(g))}`; }
 function extractGameTokenFromUrl() {
   const m = window.location.pathname.match(/^\/game\/([^/]+)\/?$/);
   if (m && m[1]) return decodeURIComponent(m[1]).trim();
@@ -192,59 +159,79 @@ function findGameByToken(token) {
 }
 
 /* ─── Lazy Detail Loader (/data/details/<docId>.json) ─── */
-async function ensureCardTableData(g) {
-  if (!g || !g.docId) return [];
+async function ensureGameDetail(g) {
+  if (!g || !g.docId) return null;
   if (state.detailCache.has(g.docId)) return state.detailCache.get(g.docId);
-  if (!g.cardTableCount) {
-    state.detailCache.set(g.docId, []);
-    return [];
+  if (!g.cardTableCount && !g.hasRealVisuals) {
+    const empty = { docId: g.docId, hasRealAssets: false, editions: [], boards: [], tokens: [], decks: [], componentsBom: [], cardTableRows: [] };
+    state.detailCache.set(g.docId, empty);
+    return empty;
   }
   try {
     const res = await fetch(`/data/details/${encodeURIComponent(g.docId)}.json`);
-    if (!res.ok) {
-      state.detailCache.set(g.docId, []);
-      return [];
-    }
+    if (!res.ok) throw new Error('missing');
     const payload = await res.json();
-    const rows = Array.isArray(payload.cardTableRows) ? payload.cardTableRows : [];
-    state.detailCache.set(g.docId, rows);
-    return rows;
+    state.detailCache.set(g.docId, payload);
+    return payload;
   } catch {
-    state.detailCache.set(g.docId, []);
-    return [];
+    const empty = { docId: g.docId, hasRealAssets: false, editions: [], boards: [], tokens: [], decks: [], componentsBom: [], cardTableRows: [] };
+    state.detailCache.set(g.docId, empty);
+    return empty;
   }
 }
 
-/* ─── Init ─── */
-async function init() {
-  bindEvents();
-  try {
-    const [seedRes, metaRes, unboxRes] = await Promise.all([
-      fetch('/data/seed_games.json'),
-      fetch('/data/meta.json').catch(() => null),
-      fetch('/unbox/manifest.json').catch(() => null),
-    ]);
-    if (!seedRes.ok) throw new Error('无法加载桌游数据');
-    const seed = await seedRes.json();
-    if (metaRes && metaRes.ok) state.meta = await metaRes.json();
-    if (unboxRes && unboxRes.ok) {
-      const um = await unboxRes.json();
-      state.unboxGames = Array.isArray(um.games) ? um.games : [];
-      state.unboxByDrive = new Map();
-      state.unboxByBgg = new Map();
-      for (const item of state.unboxGames) {
-        if (item.drive_id) state.unboxByDrive.set(item.drive_id, item);
-        if (item.bgg_id) state.unboxByBgg.set(Number(item.bgg_id), item);
-      }
-    }
-    state.games = mergeLocalEdits(seed);
-    renderLocationOptions();
-    renderAll();
-    syncRouteFromUrl();
-  } catch (err) {
-    console.error(err);
-    $('#pentagonStage').innerHTML = `<div class="empty-state">加载失败：${esc(err.message)}</div>`;
+/* ─── Game Family Grouping Helper ─── */
+function getFamilyMembers(g) {
+  const fid = g.familyId || g.docId;
+  const members = state.games.filter((x) => (x.familyId || x.docId) === fid);
+  const roleOrder = { base: 0, expansion: 1, variant: 2 };
+  members.sort((a, b) => {
+    const ra = roleOrder[a.boxRole || 'base'] ?? 1;
+    const rb = roleOrder[b.boxRole || 'base'] ?? 1;
+    if (ra !== rb) return ra - rb;
+    return (a.rank || 999999) - (b.rank || 999999);
+  });
+  return members.length ? members : [g];
+}
+
+function buildShelfFamilies(filteredGames) {
+  // Group filtered games by familyId; primary representative sits on its bucket wall
+  const map = new Map();
+  for (const g of filteredGames) {
+    const fid = g.familyId || g.docId;
+    if (!map.has(fid)) map.set(fid, []);
+    map.get(fid).push(g);
   }
+  const families = [];
+  const roleOrder = { base: 0, expansion: 1, variant: 2 };
+  for (const [fid, members] of map.entries()) {
+    members.sort((a, b) => {
+      const ra = roleOrder[a.boxRole || 'base'] ?? 1;
+      const rb = roleOrder[b.boxRole || 'base'] ?? 1;
+      if (ra !== rb) return ra - rb;
+      return (a.rank || 999999) - (b.rank || 999999);
+    });
+    const lead = members[0];
+    const allFamilyMembers = getFamilyMembers(lead);
+    const totalBoxes = allFamilyMembers.length + allFamilyMembers.reduce((s, x) => s + ((x.internalExpansions && x.internalExpansions.length) || 0), 0);
+    const hasRealVisuals = allFamilyMembers.some((x) => x.hasRealVisuals);
+    const bestRank = Math.min(...allFamilyMembers.map((x) => (x.rank && x.rank > 0 ? x.rank : 999999)));
+    const bestRating = Math.max(...allFamilyMembers.map((x) => Number((x.bggStats && x.bggStats.average) || x.bggRating || 0)));
+    families.push({
+      familyId: fid,
+      familyName: allFamilyMembers.length > 1 ? (lead.familyName || displayTitle(lead)) : displayTitle(lead),
+      lead,
+      members: allFamilyMembers,
+      bucket: normalizeBucket(lead.bucket),
+      totalBoxes,
+      hasRealVisuals,
+      rank: bestRank < 999999 ? bestRank : null,
+      rating: bestRating,
+      weight: Number(lead.weight || 0),
+      year: Number(lead.year || 0),
+    });
+  }
+  return families;
 }
 
 /* ─── Filtering & Sorting ─── */
@@ -255,11 +242,9 @@ function getFilteredGames() {
   return state.games.filter((g) => {
     if (query) {
       const hay = [
-        g.name, g.zhName, g.enName, g.bggId, g.location, g.edition, g.notes,
-        ...(g.designers || []), ...(g.publishers || []),
-        ...(g.categories || []), ...(g.mechanics || []),
-        ...((g.jishi && g.jishi.tags) || []),
-        ...(g.components || []).map((c) => c.name),
+        g.name, g.zhName, g.enName, g.familyName, g.bggId, g.location, g.edition,
+        ...(g.designers || []), ...(g.mechanics || []),
+        ...((g.internalExpansions || []).map((e) => e.name)),
       ].filter(Boolean).join(' ').toLowerCase();
       if (!hay.includes(query)) return false;
     }
@@ -268,15 +253,10 @@ function getFilteredGames() {
       const best = Number(g.bestPlayers || 0);
       const minP = Number(g.minPlayers || 0);
       const maxP = Number(g.maxPlayers || 0);
-      if (p === 5) {
-        if (!(best >= 5 || maxP >= 5)) return false;
-      } else if (minP && maxP) {
-        if (p < minP || p > maxP) return false;
-      } else if (best) {
-        if (best !== p) return false;
-      } else {
-        return false;
-      }
+      if (p === 5) { if (!(best >= 5 || maxP >= 5)) return false; }
+      else if (minP && maxP) { if (p < minP || p > maxP) return false; }
+      else if (best) { if (best !== p) return false; }
+      else return false;
     }
     if (diff && g.difficulty !== diff) return false;
     if (rank && g.rankBucket !== rank) return false;
@@ -285,33 +265,35 @@ function getFilteredGames() {
       if (!locs.includes(location)) return false;
     }
     if (data === 'own' && g.status !== 'own') return false;
-    if (data === 'unbox' && !findUnboxEntry(g)) return false;
-    if (data === 'cards' && !(g.cardTableCount > 0)) return false;
-    if (data === 'bom' && !(g.components && g.components.length)) return false;
+    if (data === 'visuals' && !g.hasRealVisuals) return false;
+    if (data === 'multi') {
+      const mems = getFamilyMembers(g);
+      if (mems.length <= 1 && !(g.internalExpansions && g.internalExpansions.length)) return false;
+    }
+    if (data === 'cards' && !(g.cardTableCount > 0 || (g.visualCounts && g.visualCounts.cards > 0))) return false;
     if (data === 'rulebooks' && !(g.rulebooks && g.rulebooks.length)) return false;
     return true;
   });
 }
 
-function sortGames(list) {
-  const arr = list.slice();
+function sortFamilies(fams) {
+  const arr = fams.slice();
   const s = state.sortBy;
   arr.sort((a, b) => {
+    if (s === 'visuals') {
+      if (Number(b.hasRealVisuals) !== Number(a.hasRealVisuals)) return Number(b.hasRealVisuals) - Number(a.hasRealVisuals);
+      return (a.rank || 999999) - (b.rank || 999999);
+    }
     if (s === 'rank') {
-      const ra = a.rank && a.rank > 0 ? a.rank : 999999;
-      const rb = b.rank && b.rank > 0 ? b.rank : 999999;
+      const ra = a.rank || 999999;
+      const rb = b.rank || 999999;
       if (ra !== rb) return ra - rb;
-      return displayTitle(a).localeCompare(displayTitle(b), 'zh-CN');
+      return a.familyName.localeCompare(b.familyName, 'zh-CN');
     }
-    if (s === 'rating') {
-      const ra = Number((a.bggStats && a.bggStats.average) || a.bggRating || 0);
-      const rb = Number((b.bggStats && b.bggStats.average) || b.bggRating || 0);
-      if (rb !== ra) return rb - ra;
-      return displayTitle(a).localeCompare(displayTitle(b), 'zh-CN');
-    }
-    if (s === 'weight') return Number(b.weight || 0) - Number(a.weight || 0);
-    if (s === 'year') return Number(b.year || 0) - Number(a.year || 0);
-    return displayTitle(a).localeCompare(displayTitle(b), 'zh-CN');
+    if (s === 'rating') return b.rating - a.rating;
+    if (s === 'weight') return b.weight - a.weight;
+    if (s === 'year') return b.year - a.year;
+    return a.familyName.localeCompare(b.familyName, 'zh-CN');
   });
   return arr;
 }
@@ -326,8 +308,7 @@ function renderLocationOptions() {
     for (const l of g.locations || []) if (l) locs.add(l);
   }
   const sorted = Array.from(locs).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  sel.innerHTML = '<option value="">全部位置</option>' +
-    sorted.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+  sel.innerHTML = '<option value="">位置</option>' + sorted.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
   sel.value = locs.has(prev) ? prev : '';
 }
 
@@ -344,9 +325,9 @@ function setActiveView(viewName) {
 }
 
 function renderAll() {
-  $('#brandCount').textContent = `${state.games.length} 款`;
+  $('#brandCount').textContent = `${state.games.length} 盒`;
   $('#editModeBtn').classList.toggle('active-toggle', state.editMode);
-  $('#editModeBtn').textContent = state.editMode ? '退出编辑' : '编辑模式';
+  $('#editModeBtn').textContent = state.editMode ? '退出编辑' : '编辑';
   $('#exportJsonBtn').hidden = !state.editMode;
   $('#clearFiltersBtn').hidden = !Object.values(state.filters).some(Boolean);
 
@@ -358,119 +339,72 @@ function renderAll() {
 }
 
 /* =========================================================================
-   VIEW 1: PSEUDO-3D PENTAGON BOOKCASE ROOM
+   LEVEL 0: PENTAGON BOOKCASE ROOM (Game Families)
    ========================================================================= */
-function relOffset(wallIdx, activeIdx) {
-  return ((wallIdx - activeIdx + 7) % 5) - 2; // -2, -1, 0, +1, +2
-}
-
-function rotatePentagon(delta) {
-  state.activeWallIdx = (state.activeWallIdx + delta + 5) % 5;
-  updatePentagonTransforms();
-}
-
-function jumpToWall(idx) {
-  state.activeWallIdx = ((idx % 5) + 5) % 5;
-  updatePentagonTransforms();
-}
+function relOffset(wallIdx, activeIdx) { return ((wallIdx - activeIdx + 7) % 5) - 2; }
+function rotatePentagon(delta) { state.activeWallIdx = (state.activeWallIdx + delta + 5) % 5; updatePentagonTransforms(); }
+function jumpToWall(idx) { state.activeWallIdx = ((idx % 5) + 5) % 5; updatePentagonTransforms(); }
 
 function renderPentagonCompass() {
-  // Regular pentagon vertices centered at (24,24), radius 19
-  // Edge i faces outward at angle (-90 + i * 72) degrees -> edge 0 is top!
-  const cx = 24;
-  const cy = 24;
-  const r = 19;
+  const cx = 24, cy = 24, r = 19;
   const verts = [];
   for (let i = 0; i < 5; i++) {
     const ang = ((-126 + i * 72) * Math.PI) / 180;
     verts.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
   }
   const activeMidAng = ((-90 + state.activeWallIdx * 72) * Math.PI) / 180;
-  const coneLeft = activeMidAng - 0.44;
-  const coneRight = activeMidAng + 0.44;
-  const coneR = 16;
-  const p1 = `${(cx + coneR * Math.cos(coneLeft)).toFixed(1)},${(cy + coneR * Math.sin(coneLeft)).toFixed(1)}`;
-  const p2 = `${(cx + coneR * Math.cos(coneRight)).toFixed(1)},${(cy + coneR * Math.sin(coneRight)).toFixed(1)}`;
+  const p1 = `${(cx + 16 * Math.cos(activeMidAng - 0.44)).toFixed(1)},${(cy + 16 * Math.sin(activeMidAng - 0.44)).toFixed(1)}`;
+  const p2 = `${(cx + 16 * Math.cos(activeMidAng + 0.44)).toFixed(1)},${(cy + 16 * Math.sin(activeMidAng + 0.44)).toFixed(1)}`;
 
   const edgesHtml = PENTAGON_WALLS.map((w, i) => {
-    const v1 = verts[i];
-    const v2 = verts[(i + 1) % 5];
-    const isAct = i === state.activeWallIdx;
-    return `<line class="compass-edge ${isAct ? 'active' : ''}" data-wall-idx="${i}"
-      x1="${v1[0].toFixed(1)}" y1="${v1[1].toFixed(1)}" x2="${v2[0].toFixed(1)}" y2="${v2[1].toFixed(1)}"
-      stroke="${w.color}" stroke-width="${isAct ? 4.5 : 2.6}" stroke-linecap="round">
-      <title>${w.label}</title>
-    </line>`;
+    const v1 = verts[i], v2 = verts[(i + 1) % 5], isAct = i === state.activeWallIdx;
+    return `<line class="compass-edge ${isAct ? 'active' : ''}" data-wall-idx="${i}" x1="${v1[0].toFixed(1)}" y1="${v1[1].toFixed(1)}" x2="${v2[0].toFixed(1)}" y2="${v2[1].toFixed(1)}" stroke="${w.color}" stroke-width="${isAct ? 4.5 : 2.6}" stroke-linecap="round"><title>${w.label}</title></line>`;
   }).join('');
 
-  $('#pentagonCompass').innerHTML = `
-    <svg viewBox="0 0 48 48" role="img" aria-label="五边形书架方位图">
-      <polygon points="${cx},${cy} ${p1} ${p2}" fill="rgba(226,188,110,0.22)" />
-      ${edgesHtml}
-      <circle cx="${cx}" cy="${cy}" r="3.2" fill="#e2bc6e" stroke="#14100c" stroke-width="1.2" />
-    </svg>`;
-
-  $$('.compass-edge', $('#pentagonCompass')).forEach((el) => {
-    el.addEventListener('click', () => jumpToWall(Number(el.dataset.wallIdx)));
-  });
+  $('#pentagonCompass').innerHTML = `<svg viewBox="0 0 48 48"><polygon points="${cx},${cy} ${p1} ${p2}" fill="rgba(226,188,110,0.22)" />${edgesHtml}<circle cx="${cx}" cy="${cy}" r="3.2" fill="#e2bc6e" stroke="#14100c" stroke-width="1.2" /></svg>`;
+  $$('.compass-edge', $('#pentagonCompass')).forEach((el) => el.addEventListener('click', () => jumpToWall(Number(el.dataset.wallIdx))));
 }
 
 function updatePentagonTransforms() {
-  const stage = $('#pentagonStage');
-  $$('.pentagon-wall', stage).forEach((el) => {
-    const idx = Number(el.dataset.wallIdx);
-    const rel = relOffset(idx, state.activeWallIdx);
-    el.dataset.rel = String(rel);
+  $$('.pentagon-wall', $('#pentagonStage')).forEach((el) => {
+    el.dataset.rel = String(relOffset(Number(el.dataset.wallIdx), state.activeWallIdx));
     el.style.removeProperty('--swipe-x');
     el.style.removeProperty('--swipe-deg');
     el.classList.remove('is-swiping');
   });
-
-  // Update HUD active pills, compass & side arrow labels
   $$('.bucket-pill', $('#shelfBucketBar')).forEach((btn) => {
     const on = Number(btn.dataset.wallIdx) === state.activeWallIdx;
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-selected', on ? 'true' : 'false');
   });
-
-  const prevWall = PENTAGON_WALLS[(state.activeWallIdx + 4) % 5];
-  const nextWall = PENTAGON_WALLS[(state.activeWallIdx + 1) % 5];
-  $('#prevWallLabel').textContent = prevWall.short;
-  $('#nextWallLabel').textContent = nextWall.short;
+  $('#prevWallLabel').textContent = PENTAGON_WALLS[(state.activeWallIdx + 4) % 5].short;
+  $('#nextWallLabel').textContent = PENTAGON_WALLS[(state.activeWallIdx + 1) % 5].short;
   renderPentagonCompass();
 }
 
 function renderPentagonRoom() {
-  const filtered = sortGames(getFilteredGames());
+  const filteredGames = getFilteredGames();
+  const families = sortFamilies(buildShelfFamilies(filteredGames));
   const byBucket = new Map(PENTAGON_WALLS.map((w) => [w.id, []]));
-  for (const g of filtered) {
-    byBucket.get(normalizeBucket(g.bucket)).push(g);
-  }
+  for (const fam of families) byBucket.get(fam.bucket).push(fam);
 
-  // Auto-turn to first wall with results if current wall is empty under active filter
   const curWall = PENTAGON_WALLS[state.activeWallIdx];
-  if ((byBucket.get(curWall.id) || []).length === 0 && filtered.length > 0) {
-    const firstNonEmpty = PENTAGON_WALLS.findIndex((w) => (byBucket.get(w.id) || []).length > 0);
-    if (firstNonEmpty >= 0) state.activeWallIdx = firstNonEmpty;
+  if ((byBucket.get(curWall.id) || []).length === 0 && families.length > 0) {
+    const first = PENTAGON_WALLS.findIndex((w) => (byBucket.get(w.id) || []).length > 0);
+    if (first >= 0) state.activeWallIdx = first;
   }
 
-  // Render 5 Category Face Pills in HUD
   const pillBar = $('#shelfBucketBar');
   pillBar.innerHTML = PENTAGON_WALLS.map((w, idx) => {
     const cnt = (byBucket.get(w.id) || []).length;
     const isAct = idx === state.activeWallIdx;
-    return `<button class="bucket-pill ${isAct ? 'active' : ''} ${cnt === 0 ? 'is-empty' : ''}" data-wall-idx="${idx}" style="--pill-color:${w.color}" role="tab" aria-selected="${isAct ? 'true' : 'false'}" type="button">${w.short} (${cnt})</button>`;
+    return `<button class="bucket-pill ${isAct ? 'active' : ''} ${cnt === 0 ? 'is-empty' : ''}" data-wall-idx="${idx}" style="--pill-color:${w.color}" role="tab" type="button">${w.short} (${cnt})</button>`;
   }).join('');
+  $$('.bucket-pill', pillBar).forEach((btn) => btn.addEventListener('click', () => jumpToWall(Number(btn.dataset.wallIdx))));
 
-  $$('.bucket-pill', pillBar).forEach((btn) => {
-    btn.addEventListener('click', () => jumpToWall(Number(btn.dataset.wallIdx)));
-  });
+  const realCnt = families.filter((f) => f.hasRealVisuals).length;
+  $('#shelfSummaryText').textContent = `${families.length} 大类 · ${filteredGames.length} 盒 · 实拍图鉴 ${realCnt}`;
 
-  const ownCnt = filtered.filter((g) => g.status === 'own').length;
-  const cardsCnt = filtered.filter((g) => g.cardTableCount > 0).length;
-  $('#shelfSummaryText').textContent = `五架共 ${filtered.length} 盒 · 已藏 ${ownCnt} · 含牌表 ${cardsCnt}`;
-
-  // Save current scroll positions before re-rendering stage
   $$('.wall-scroll-body', $('#pentagonStage')).forEach((el) => {
     const idx = Number(el.dataset.wallIdx);
     if (!Number.isNaN(idx)) state.wallScrollPos[idx] = el.scrollTop;
@@ -481,58 +415,46 @@ function renderPentagonRoom() {
     const list = byBucket.get(w.id) || [];
     const rel = relOffset(idx, state.activeWallIdx);
     const tilesHtml = list.length
-      ? list.map((g) => {
-          const rating = Number((g.bggStats && g.bggStats.average) || g.bggRating || 0);
-          const unbox = findUnboxEntry(g);
-          const rankHtml = g.rank ? `<span class="box-rank ${g.rank <= 100 ? 'top100' : ''}">#${g.rank}</span>` : '';
-          const ratingHtml = rating > 0 ? `<span class="box-rating">${rating.toFixed(1)}</span>` : '';
-          const unboxHtml = unbox ? `<span class="box-unbox-tag">3D实切</span>` : '';
-          const microBits = [];
-          if (g.playerRange) microBits.push(g.playerRange);
-          else if (g.minPlayers && g.maxPlayers) microBits.push(`${g.minPlayers}-${g.maxPlayers}人`);
-          if (g.weight) microBits.push(`重${Number(g.weight).toFixed(1)}`);
-          else if (g.location) microBits.push(g.location);
+      ? list.map((fam) => {
+          const g = fam.lead;
+          const rankHtml = fam.rank ? `<span class="box-rank ${fam.rank <= 100 ? 'top100' : ''}">#${fam.rank}</span>` : '';
+          const ratingHtml = fam.rating > 0 ? `<span class="box-rating">${fam.rating.toFixed(1)}</span>` : '';
+          const leftTag = fam.hasRealVisuals ? `<span class="box-micro-tag real">实拍图</span>` : (findUnboxEntry(g) ? `<span class="box-micro-tag">3D开盒</span>` : '');
+          const rightTag = fam.totalBoxes > 1 ? `<span class="box-micro-tag fam">${fam.totalBoxes} 盒</span>` : '';
+          const subBits = [g.playerRange, fam.weight ? `重${fam.weight.toFixed(1)}` : ''].filter(Boolean);
 
-          return `<div class="box-tile" data-id="${esc(g.docId)}" role="button" tabindex="0" aria-label="${esc(displayTitle(g))} — 短按查看基本信息，长按向下拖动开盒摆桌" title="${esc(displayTitle(g))} · 短按看简卡 · 长按向下拖下摆桌">
+          return `<div class="box-tile ${fam.totalBoxes > 1 ? 'is-family' : ''}" data-id="${esc(g.docId)}" role="button" tabindex="0" title="${esc(fam.familyName)}">
             <div class="box-cover-frame">
               ${renderCoverImg(g)}
               <div class="hold-progress-ring"></div>
               ${rankHtml}
               ${ratingHtml}
-              ${unboxHtml}
+              ${(leftTag || rightTag) ? `<div class="box-corner-stack">${leftTag}<span></span>${rightTag}</div>` : ''}
             </div>
             <div class="box-caption">
-              <div class="box-title">${esc(displayTitle(g))}</div>
-              <div class="box-sub">${esc(microBits.join(' · ') || (g.year ? String(g.year) : '短按看简卡'))}</div>
+              <div class="box-title">${esc(fam.familyName)}</div>
+              <div class="box-sub">${esc(subBits.join(' · ') || (fam.year ? String(fam.year) : ''))}</div>
             </div>
           </div>`;
         }).join('')
-      : '<div class="empty-state">本面书架暂无匹配桌游，试试左右切换其他书架或点击「重置」筛选。</div>';
+      : '<div class="empty-state">本架暂无匹配游戏</div>';
 
     return `<section class="pentagon-wall" data-wall-idx="${idx}" data-rel="${rel}" style="--wall-color:${w.color}">
       <div class="wall-cornice">
         <div class="wall-title-group">
-          <div class="wall-badge">
-            <span class="wall-badge-dot"></span>
-            <span>${w.label}书架</span>
-          </div>
-          <span class="wall-face-index">第 ${idx + 1} / 5 面 · 72° 环绕</span>
+          <div class="wall-badge"><span class="wall-badge-dot"></span><span>${w.label}书架</span></div>
+          <span class="wall-face-index">${idx + 1} / 5 面</span>
         </div>
-        <div class="wall-meta">${list.length} 盒在架</div>
+        <div class="wall-meta">${list.length} 类</div>
       </div>
-      <div class="wall-scroll-body" data-wall-idx="${idx}">
-        <div class="shelf-row">${tilesHtml}</div>
-      </div>
+      <div class="wall-scroll-body" data-wall-idx="${idx}"><div class="shelf-row">${tilesHtml}</div></div>
     </section>`;
   }).join('');
 
-  // Restore scroll positions & bind wall click + dual-gesture box interactions
   $$('.pentagon-wall', stage).forEach((wallEl) => {
     const idx = Number(wallEl.dataset.wallIdx);
     const scroller = $('.wall-scroll-body', wallEl);
     if (scroller) scroller.scrollTop = state.wallScrollPos[idx] || 0;
-
-    // Clicking an angled side wall smoothly rotates to face it
     wallEl.addEventListener('click', (e) => {
       const rel = Number(wallEl.dataset.rel);
       if (rel === -1) { e.stopPropagation(); rotatePentagon(-1); }
@@ -544,38 +466,15 @@ function renderPentagonRoom() {
   updatePentagonTransforms();
 }
 
-/* =========================================================================
-   DUAL GESTURE ENGINE: SHORT CLICK (Basic Info) vs LONG-PRESS + DRAG (Tabletop)
-   & HORIZONTAL SWIPE ON ROOM (Rotate Pentagon 72°)
-   ========================================================================= */
-const gesture = {
-  mode: 'idle', // 'idle' | 'pending-box' | 'dragging-box' | 'swiping-room'
-  pointerId: null,
-  startX: 0,
-  startY: 0,
-  lastX: 0,
-  lastY: 0,
-  tileEl: null,
-  docId: null,
-  holdTimer: null,
-  pressAnimTimer: null,
-  overDropZone: false,
-};
+/* ─── Dual Gestures (Short Click Quick Card / Long-Press Drag to Table / Swipe Room) ─── */
+const gesture = { mode: 'idle', pointerId: null, startX: 0, startY: 0, lastX: 0, lastY: 0, tileEl: null, docId: null, holdTimer: null, pressAnimTimer: null, overDropZone: false };
 
-function clearGestureTimers() {
-  clearTimeout(gesture.holdTimer);
-  clearTimeout(gesture.pressAnimTimer);
-  gesture.holdTimer = null;
-  gesture.pressAnimTimer = null;
-}
+function clearGestureTimers() { clearTimeout(gesture.holdTimer); clearTimeout(gesture.pressAnimTimer); gesture.holdTimer = null; gesture.pressAnimTimer = null; }
 
 function updateDragGhostPosition(x, y) {
-  const ghost = $('#dragGhost');
-  ghost.style.transform = `translate3d(${Math.round(x - 64)}px, ${Math.round(y - 64)}px, 0) scale(1.1) rotate(-3.5deg)`;
+  $('#dragGhost').style.transform = `translate3d(${Math.round(x - 63)}px, ${Math.round(y - 63)}px, 0) scale(1.1) rotate(-3.5deg)`;
   const dz = $('#tableDropZone');
-  const dzRect = dz.getBoundingClientRect();
-  const dy = y - gesture.startY;
-  const hot = (y >= dzRect.top - 36) || (y >= window.innerHeight * 0.68) || (dy > 90);
+  const hot = (y >= dz.getBoundingClientRect().top - 36) || (y >= window.innerHeight * 0.68) || ((y - gesture.startY) > 90);
   gesture.overDropZone = hot;
   dz.classList.toggle('is-hot', hot);
 }
@@ -584,49 +483,34 @@ function startBoxLiftDrag() {
   if (gesture.mode !== 'pending-box' || !gesture.tileEl) return;
   const g = state.games.find((x) => x.docId === gesture.docId);
   if (!g) return;
-
   gesture.mode = 'dragging-box';
   gesture.tileEl.classList.remove('is-pressing');
   gesture.tileEl.classList.add('is-lifted');
   document.body.classList.add('is-dragging-box');
   if (navigator.vibrate) try { navigator.vibrate(18); } catch {}
-
-  const ghost = $('#dragGhost');
-  ghost.innerHTML = `<div class="drag-ghost-card">${renderCoverImg(g)}<div class="drag-ghost-label">${esc(displayTitle(g))}</div></div>`;
-  ghost.hidden = false;
-
-  const dz = $('#tableDropZone');
-  $('#dropZoneTitle').textContent = `松手开盒 · 将「${displayTitle(g)}」铺展到桌面`;
-  $('#dropZoneSub').textContent = g.cardTableCount
-    ? `含 ${g.components ? g.components.length : 0} 类配件 · ${g.cardTableCount} 条牌表 · 规则书直达`
-    : '切换到桌面视角，分堆查看规则书与盒内配件';
-  dz.hidden = false;
-  dz.classList.remove('is-hot');
+  $('#dragGhost').innerHTML = `<div class="drag-ghost-card">${renderCoverImg(g)}<div class="drag-ghost-label">${esc(g.familyName || displayTitle(g))}</div></div>`;
+  $('#dragGhost').hidden = false;
+  $('#dropZoneTitle').textContent = `松手开盒 · 展开「${g.familyName || displayTitle(g)}」`;
+  $('#tableDropZone').hidden = false;
+  $('#tableDropZone').classList.remove('is-hot');
   updateDragGhostPosition(gesture.lastX, gesture.lastY);
 }
 
 function cleanupBoxDrag() {
   clearGestureTimers();
-  if (gesture.tileEl) {
-    gesture.tileEl.classList.remove('is-pressing', 'is-lifted');
-  }
+  if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing', 'is-lifted');
   document.body.classList.remove('is-dragging-box');
   $('#dragGhost').hidden = true;
   $('#tableDropZone').hidden = true;
   $('#tableDropZone').classList.remove('is-hot');
-  gesture.mode = 'idle';
-  gesture.pointerId = null;
-  gesture.tileEl = null;
-  gesture.docId = null;
-  gesture.overDropZone = false;
+  gesture.mode = 'idle'; gesture.pointerId = null; gesture.tileEl = null; gesture.docId = null; gesture.overDropZone = false;
 }
 
 function applyRoomSwipePreview(dx) {
   const clamped = Math.max(-180, Math.min(180, dx));
   const deg = (clamped / 180) * -14;
   $$('.pentagon-wall', $('#pentagonStage')).forEach((el) => {
-    const rel = Number(el.dataset.rel);
-    if (Math.abs(rel) <= 1) {
+    if (Math.abs(Number(el.dataset.rel)) <= 1) {
       el.classList.add('is-swiping');
       el.style.setProperty('--swipe-x', `${clamped}px`);
       el.style.setProperty('--swipe-deg', `${deg.toFixed(2)}deg`);
@@ -634,18 +518,7 @@ function applyRoomSwipePreview(dx) {
   });
 }
 
-function finishRoomSwipe(dx) {
-  if (Math.abs(dx) > 58) {
-    rotatePentagon(dx < 0 ? 1 : -1);
-  } else {
-    updatePentagonTransforms();
-  }
-  gesture.mode = 'idle';
-  gesture.pointerId = null;
-}
-
 function bindBoxTileGestures(tileEl) {
-  // Keyboard accessibility: Enter opens Quick Info; Shift+Enter opens Tabletop
   tileEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -653,7 +526,6 @@ function bindBoxTileGestures(tileEl) {
       else openQuickInfo(tileEl.dataset.id);
     }
   });
-
   tileEl.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     const wall = tileEl.closest('.pentagon-wall');
@@ -661,146 +533,82 @@ function bindBoxTileGestures(tileEl) {
     clearGestureTimers();
     gesture.mode = 'pending-box';
     gesture.pointerId = e.pointerId;
-    gesture.startX = e.clientX;
-    gesture.startY = e.clientY;
-    gesture.lastX = e.clientX;
-    gesture.lastY = e.clientY;
-    gesture.tileEl = tileEl;
-    gesture.docId = tileEl.dataset.id;
-
-    gesture.pressAnimTimer = setTimeout(() => {
-      if (gesture.mode === 'pending-box' && gesture.tileEl === tileEl) {
-        tileEl.classList.add('is-pressing');
-      }
-    }, 85);
-
-    gesture.holdTimer = setTimeout(() => {
-      startBoxLiftDrag();
-    }, LONG_PRESS_MS);
+    gesture.startX = e.clientX; gesture.startY = e.clientY;
+    gesture.lastX = e.clientX; gesture.lastY = e.clientY;
+    gesture.tileEl = tileEl; gesture.docId = tileEl.dataset.id;
+    gesture.pressAnimTimer = setTimeout(() => { if (gesture.mode === 'pending-box' && gesture.tileEl === tileEl) tileEl.classList.add('is-pressing'); }, 85);
+    gesture.holdTimer = setTimeout(() => startBoxLiftDrag(), LONG_PRESS_MS);
   });
 }
 
 function initGlobalGestureHandlers() {
   const room = $('#pentagonRoom');
-
-  // Swipe anywhere on the pentagon room background/headers too
   room.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    if (e.target.closest('.wall-nav-btn') || e.target.closest('.box-tile')) return;
+    if (e.button !== 0 || e.target.closest('.wall-nav-btn') || e.target.closest('.box-tile')) return;
     gesture.mode = 'swiping-room';
     gesture.pointerId = e.pointerId;
-    gesture.startX = e.clientX;
-    gesture.startY = e.clientY;
-    gesture.lastX = e.clientX;
-    gesture.lastY = e.clientY;
+    gesture.startX = e.clientX; gesture.startY = e.clientY;
   });
-
   window.addEventListener('pointermove', (e) => {
     if (gesture.mode === 'idle' || e.pointerId !== gesture.pointerId) return;
-    gesture.lastX = e.clientX;
-    gesture.lastY = e.clientY;
-    const dx = e.clientX - gesture.startX;
-    const dy = e.clientY - gesture.startY;
-
+    gesture.lastX = e.clientX; gesture.lastY = e.clientY;
+    const dx = e.clientX - gesture.startX, dy = e.clientY - gesture.startY;
     if (gesture.mode === 'pending-box') {
       if (Math.hypot(dx, dy) > 10) {
         clearGestureTimers();
         if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing');
-        if (Math.abs(dx) > Math.abs(dy) * 1.25) {
-          // Hand off seamlessly to horizontal pentagon room rotation!
-          gesture.mode = 'swiping-room';
-          gesture.tileEl = null;
-          applyRoomSwipePreview(dx);
-        } else {
-          // Let native vertical shelf scroll run smoothly
-          gesture.mode = 'idle';
-          gesture.pointerId = null;
-          gesture.tileEl = null;
-        }
+        if (Math.abs(dx) > Math.abs(dy) * 1.25) { gesture.mode = 'swiping-room'; gesture.tileEl = null; applyRoomSwipePreview(dx); }
+        else { gesture.mode = 'idle'; gesture.pointerId = null; gesture.tileEl = null; }
       }
     } else if (gesture.mode === 'dragging-box') {
-      e.preventDefault();
-      updateDragGhostPosition(e.clientX, e.clientY);
+      e.preventDefault(); updateDragGhostPosition(e.clientX, e.clientY);
     } else if (gesture.mode === 'swiping-room') {
-      if (Math.abs(dx) > Math.abs(dy) * 0.9 || Math.abs(dx) > 16) {
-        applyRoomSwipePreview(dx);
-      }
+      if (Math.abs(dx) > Math.abs(dy) * 0.9 || Math.abs(dx) > 16) applyRoomSwipePreview(dx);
     }
   }, { passive: false });
-
   window.addEventListener('pointerup', (e) => {
     if (gesture.mode === 'idle' || e.pointerId !== gesture.pointerId) return;
     const dx = e.clientX - gesture.startX;
-    if (gesture.mode === 'pending-box') {
-      const id = gesture.docId;
-      cleanupBoxDrag();
-      if (id) openQuickInfo(id);
-    } else if (gesture.mode === 'dragging-box') {
-      const id = gesture.docId;
-      const shouldOpen = gesture.overDropZone;
-      cleanupBoxDrag();
-      if (shouldOpen && id) {
-        openTabletop(id);
-      } else {
-        showToast('向下拖入底部绿色桌面区即可开盒摆桌');
-      }
-    } else if (gesture.mode === 'swiping-room') {
-      finishRoomSwipe(dx);
-    }
+    if (gesture.mode === 'pending-box') { const id = gesture.docId; cleanupBoxDrag(); if (id) openQuickInfo(id); }
+    else if (gesture.mode === 'dragging-box') { const id = gesture.docId, go = gesture.overDropZone; cleanupBoxDrag(); if (go && id) openTabletop(id); else showToast('向下拖入底部绿色桌面区即可开盒'); }
+    else if (gesture.mode === 'swiping-room') { if (Math.abs(dx) > 58) rotatePentagon(dx < 0 ? 1 : -1); else updatePentagonTransforms(); gesture.mode = 'idle'; gesture.pointerId = null; }
   });
-
   window.addEventListener('pointercancel', () => {
-    if (gesture.mode === 'swiping-room') {
-      updatePentagonTransforms();
-      gesture.mode = 'idle';
-    } else if (gesture.mode !== 'idle') {
-      cleanupBoxDrag();
-    }
+    if (gesture.mode === 'swiping-room') { updatePentagonTransforms(); gesture.mode = 'idle'; }
+    else if (gesture.mode !== 'idle') cleanupBoxDrag();
   });
-
-  // Trackpad horizontal wheel rotates pentagon smoothly
   let wheelLockUntil = 0;
   room.addEventListener('wheel', (e) => {
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.3 && Math.abs(e.deltaX) > 26) {
       e.preventDefault();
-      const now = Date.now();
-      if (now < wheelLockUntil) return;
-      wheelLockUntil = now + 460;
+      if (Date.now() < wheelLockUntil) return;
+      wheelLockUntil = Date.now() + 460;
       rotatePentagon(e.deltaX > 0 ? 1 : -1);
     }
   }, { passive: false });
 }
 
-/* =========================================================================
-   QUICK BASIC INFO MODAL (Short-Click on Any Game Box)
-   ========================================================================= */
+/* ─── Short Click Quick Info Card (Minimal Text, Visual First) ─── */
 function openQuickInfo(docId) {
   const g = state.games.find((x) => x.docId === docId);
   if (!g) return;
   state.quickInfoId = docId;
-
-  const bm = bucketMeta(g.bucket);
-  const unbox = findUnboxEntry(g);
+  const members = getFamilyMembers(g);
   const bs = g.bggStats || {};
   const rating = Number(bs.average || g.bggRating || 0);
-  const users = Number(bs.usersRated || 0);
-  const subRanks = Array.isArray(bs.subRanks) ? bs.subRanks : [];
-  const designers = (g.designers && g.designers.length) ? g.designers.join(' / ') : ((g.jishi && g.jishi.designer) || '');
-  const publishers = (g.publishers && g.publishers.length) ? g.publishers.join(' / ') : ((g.jishi && g.jishi.publisher) || '');
-  const playersTxt = g.playerRange || (g.minPlayers && g.maxPlayers ? `${g.minPlayers}–${g.maxPlayers} 人` : '—');
-  const timeTxt = g.playTimeMin ? `${g.playTimeMin} 分钟` : ((g.jishi && g.jishi.ptime) ? g.jishi.ptime : '—');
-  const jrank = g.jishi && g.jishi.jrank ? `#${g.jishi.jrank}` : '—';
-  const tags = Array.from(new Set([
-    bm.label,
-    ...(g.jishi && g.jishi.mode ? [g.jishi.mode] : []),
-    ...(g.jishi && g.jishi.tags ? g.jishi.tags.slice(0, 4) : []),
-    ...(g.mechanics ? g.mechanics.slice(0, 5) : []),
-  ].filter(Boolean)));
+  const playersTxt = g.playerRange || (g.minPlayers && g.maxPlayers ? `${g.minPlayers}–${g.maxPlayers}人` : '—');
+  const timeTxt = g.playTimeMin ? `${g.playTimeMin}分` : ((g.jishi && g.jishi.ptime) ? g.jishi.ptime : '—');
 
-  const phy = g.physical || {};
-  const bomCount = (g.components || []).length;
-  const rbCount = (g.rulebooks || []).length;
-  const cardCount = Number(g.cardTableCount || 0);
+  const familyBarHtml = members.length > 1
+    ? `<div class="quick-family-thumbs">${members.map((m) => `
+        <button class="quick-fam-chip" data-open-box="${esc(m.docId)}" type="button">
+          ${m.coverUrl ? `<img src="${esc(m.coverUrl)}" alt="">` : ''}
+          <div style="text-align:left">
+            <div style="font-size:12px;font-weight:600">${esc(displayTitle(m))}</div>
+            <div style="font-size:10px;color:var(--gold)">${ROLE_LABELS[m.boxRole || 'base']}</div>
+          </div>
+        </button>`).join('')}</div>`
+    : '';
 
   $('#quickInfoContent').innerHTML = `
     <div class="quick-hero">
@@ -808,58 +616,35 @@ function openQuickInfo(docId) {
       <div style="min-width:0">
         <div class="quick-head-row">
           <div>
-            <h2 class="quick-title" id="quickInfoTitle">${esc(displayTitle(g))}</h2>
-            ${displayEn(g) ? `<div class="quick-en">${esc(displayEn(g))}${g.year ? ` (${g.year})` : ''}</div>` : (g.year ? `<div class="quick-en">${g.year}</div>` : '')}
+            <h2 class="quick-title" id="quickInfoTitle">${esc(members.length > 1 ? (g.familyName || displayTitle(g)) : displayTitle(g))}</h2>
+            ${displayEn(g) ? `<div class="quick-en">${esc(displayEn(g))}${g.year ? ` (${g.year})` : ''}</div>` : ''}
           </div>
-          <button id="closeQuickInfoBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)" title="关闭 (Esc)">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          <button id="closeQuickInfoBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
-        ${(designers || publishers) ? `<div class="quick-credits">${designers ? `设计师：<strong>${esc(designers)}</strong>` : ''}${designers && publishers ? ' · ' : ''}${publishers ? `出版：${esc(publishers)}` : ''}</div>` : ''}
         <div class="quick-stats-grid">
-          <div class="score-box">
-            <div class="score-label">BGG 总榜</div>
-            <div class="score-val gold">${g.rank ? `#${g.rank}` : '未入榜'}</div>
-            <div class="score-sub">${g.bggId ? `ID ${g.bggId}` : '未收录'}</div>
-          </div>
-          <div class="score-box">
-            <div class="score-label">BGG 评分</div>
-            <div class="score-val ok">${rating > 0 ? rating.toFixed(2) : '—'}</div>
-            <div class="score-sub">${users > 0 ? `${formatInt(users)} 人评` : '暂无'}</div>
-          </div>
-          <div class="score-box">
-            <div class="score-label">重度 / 难度</div>
-            <div class="score-val">${g.weight ? `${Number(g.weight).toFixed(2)}` : (DIFF_LABELS[g.difficulty] || '—')}</div>
-            <div class="score-sub">${DIFF_LABELS[g.difficulty] || '复杂度'}</div>
-          </div>
-          <div class="score-box">
-            <div class="score-label">人数 / 时长</div>
-            <div class="score-val" style="font-size:13.5px">${esc(playersTxt)}</div>
-            <div class="score-sub">${esc(timeTxt)}</div>
-          </div>
+          <div class="score-box"><div class="score-label">BGG 排名</div><div class="score-val gold">${g.rank ? `#${g.rank}` : '—'}</div></div>
+          <div class="score-box"><div class="score-label">BGG 评分</div><div class="score-val ok">${rating > 0 ? rating.toFixed(2) : '—'}</div></div>
+          <div class="score-box"><div class="score-label">重度</div><div class="score-val">${g.weight ? Number(g.weight).toFixed(2) : (DIFF_LABELS[g.difficulty] || '—')}</div></div>
+          <div class="score-box"><div class="score-label">人数 · 时长</div><div class="score-val" style="font-size:13px">${esc(playersTxt)} · ${esc(timeTxt)}</div></div>
         </div>
       </div>
     </div>
+    ${familyBarHtml}
     <div class="quick-footer">
       <div class="pill-row">
-        <span class="pill gold">${esc(STATUS_LABELS[g.status] || '已收藏')}</span>
-        ${g.location ? `<span class="pill">存放：${esc(g.location)}</span>` : ''}
-        ${jrank !== '—' ? `<span class="pill">集石 ${esc(jrank)}</span>` : ''}
-        ${subRanks.map((sr) => `<span class="pill gold">${esc(sr.label)} #${sr.rank}</span>`).join('')}
-        ${bomCount ? `<span class="pill ok">配件 ${bomCount} 类</span>` : ''}
-        ${cardCount ? `<span class="pill ok">牌表 ${cardCount} 条</span>` : ''}
-        ${rbCount ? `<span class="pill accent">规则书 ${rbCount} 份</span>` : ''}
-        ${unbox ? `<span class="pill gold">支持 3D 高清开盒</span>` : ''}
+        <span class="pill gold">${esc(bucketMeta(g.bucket).label)}</span>
+        ${g.location ? `<span class="pill">${esc(g.location)}</span>` : ''}
+        ${g.hasRealVisuals ? `<span class="pill ok">含实拍配件图</span>` : ''}
+        ${g.internalExpansions && g.internalExpansions.length ? `<span class="pill gold">含 ${g.internalExpansions.length} 个扩展</span>` : ''}
       </div>
-      ${tags.length ? `<div class="pill-row">${tags.map((t) => `<span class="pill">${esc(t)}</span>`).join('')}</div>` : ''}
-      ${phy.componentSummary && !/^https?:\/\//i.test(phy.componentSummary.trim()) ? `<div class="summary-quote" style="margin:0">${esc(phy.componentSummary)}</div>` : ''}
       <div class="quick-cta-bar">
         <div class="pill-row">
           ${g.bggId ? `<a class="btn btn-ghost btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}" target="_blank" rel="noopener">BGG ↗</a>` : ''}
-          ${g.gdriveFolderUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">网盘资料 ↗</a>` : ''}
           <button id="quickShareBtn" class="btn btn-ghost btn-sm" type="button">复制链接</button>
         </div>
-        <button id="quickTakeToTableBtn" class="btn btn-gold" type="button">从架上拿下来 · 开盒摆桌 →</button>
+        <button id="quickTakeToTableBtn" class="btn btn-gold" type="button">拿下来开盒 · 看版本与配件 →</button>
       </div>
     </div>
   `;
@@ -867,109 +652,103 @@ function openQuickInfo(docId) {
   $('#quickInfoOverlay').hidden = false;
   $('#closeQuickInfoBtn').addEventListener('click', closeQuickInfo);
   $('#quickShareBtn').addEventListener('click', () => copyShareUrl(g));
-  $('#quickTakeToTableBtn').addEventListener('click', () => {
-    closeQuickInfo();
-    openTabletop(g.docId);
+  $('#quickTakeToTableBtn').addEventListener('click', () => { closeQuickInfo(); openTabletop(g.docId); });
+  $$('[data-open-box]', $('#quickInfoContent')).forEach((b) => {
+    b.addEventListener('click', () => { closeQuickInfo(); openTabletop(b.dataset.openBox); });
   });
 }
+function closeQuickInfo() { state.quickInfoId = null; $('#quickInfoOverlay').hidden = true; }
 
-function closeQuickInfo() {
-  state.quickInfoId = null;
-  $('#quickInfoOverlay').hidden = true;
-}
-
-/* =========================================================================
-   VIEW 2: COMPACT LIST VIEW (全部总表)
-   ========================================================================= */
+/* ─── Compact List View (全部总表) ─── */
 function renderCollection() {
-  const filtered = sortGames(getFilteredGames());
-  const ownCnt = filtered.filter((g) => g.status === 'own').length;
-  const rankedCnt = filtered.filter((g) => g.rank).length;
-  const cardCnt = filtered.filter((g) => g.cardTableCount > 0).length;
-
+  const filtered = getFilteredGames().slice().sort((a, b) => (a.rank || 999999) - (b.rank || 999999));
+  const visCnt = filtered.filter((g) => g.hasRealVisuals).length;
   $('#collectionStats').innerHTML = `
-    <span class="stat-chip">共 <strong>${filtered.length}</strong> 款</span>
-    <span class="stat-chip">已拥有 <strong>${ownCnt}</strong></span>
-    <span class="stat-chip">BGG 有排名 <strong>${rankedCnt}</strong></span>
-    <span class="stat-chip">含牌表 <strong>${cardCnt}</strong></span>
+    <span class="stat-chip">共 <strong>${filtered.length}</strong> 盒</span>
+    <span class="stat-chip">含实拍切图 <strong>${visCnt}</strong></span>
   `;
-
   const listEl = $('#collectionList');
-  if (!filtered.length) {
-    listEl.innerHTML = '<div class="empty-state">没有符合条件的桌游</div>';
-    return;
-  }
-  listEl.innerHTML = filtered.map((g) => {
-    const bm = bucketMeta(g.bucket);
-    const rating = Number((g.bggStats && g.bggStats.average) || g.bggRating || 0);
-    const subBits = [bm.short, displayEn(g), g.playerRange, g.weight ? `重度 ${g.weight}` : '', g.location].filter(Boolean);
-    return `<button class="coll-row" data-id="${esc(g.docId)}" type="button">
-      ${renderCoverImg(g, 'coll-thumb')}
-      <div class="coll-main">
-        <div class="coll-title">${esc(displayTitle(g))}</div>
-        <div class="coll-sub">${esc(subBits.join(' · '))}</div>
-      </div>
-      <div class="coll-right">
-        <span style="color:var(--gold);font-weight:700">${g.rank ? `#${g.rank}` : '—'}</span>
-        <span style="color:var(--ok)">${rating > 0 ? `${rating.toFixed(1)} ★` : ''}</span>
-      </div>
-    </button>`;
-  }).join('');
-
-  $$('.coll-row', listEl).forEach((el) => {
-    el.addEventListener('click', () => openTabletop(el.dataset.id));
-  });
+  listEl.innerHTML = filtered.length
+    ? filtered.map((g) => {
+        const bm = bucketMeta(g.bucket);
+        const rating = Number((g.bggStats && g.bggStats.average) || g.bggRating || 0);
+        return `<button class="coll-row" data-id="${esc(g.docId)}" type="button">
+          ${renderCoverImg(g, 'coll-thumb')}
+          <div class="coll-main">
+            <div class="coll-title">${esc(displayTitle(g))}</div>
+            <div class="coll-sub">${esc([bm.short, ROLE_LABELS[g.boxRole || 'base'], g.hasRealVisuals ? '实拍图' : '', g.location].filter(Boolean).join(' · '))}</div>
+          </div>
+          <div class="coll-right">
+            <span style="color:var(--gold);font-weight:700">${g.rank ? `#${g.rank}` : '—'}</span>
+            <span style="color:var(--ok)">${rating > 0 ? `${rating.toFixed(1)} ★` : ''}</span>
+          </div>
+        </button>`;
+      }).join('')
+    : '<div class="empty-state">无匹配桌游</div>';
+  $$('.coll-row', listEl).forEach((el) => el.addEventListener('click', () => openTabletop(el.dataset.id)));
 }
 
 /* =========================================================================
-   VIEW 3: TABLETOP SPREAD VIEW (/game/<id>)
+   LEVEL 1 (基础/扩展/版本分列) + LEVEL 2 (配件分行图鉴)
    ========================================================================= */
-function classifyComponentPile(c) {
+function glyphSvg(kind) {
+  if (kind === 'rulebook') return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>';
+  if (kind === 'board') return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16M3 10h18M3 14h18"/></svg>';
+  if (kind === 'deck') return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="12" height="16" rx="2"/><path d="M16 7h2a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-1"/></svg>';
+  if (kind === 'sleeves') return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>';
+  if (kind === 'aid') return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4M12 17h.01"/></svg>';
+  return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="3.5"/><circle cx="16.5" cy="15.5" r="3.5"/><rect x="13" y="5" width="6" height="6" rx="1"/><polygon points="7 14 11 20 3 20 7 14"/></svg>';
+}
+
+function shortQtyBadge(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.length <= 9) return s;
+  const m = s.match(/(\d+)\s*(张|块|枚|个|套|本|页|副)?/);
+  if (m) return `×${m[1]}${m[2] || ''}`;
+  return s.slice(0, 8) + '…';
+}
+
+function renderVisualThumb(imgUrl, fallbackCoverUrl, kind, badgeText, contain = false) {
+  const shortBadge = shortQtyBadge(badgeText);
+  if (imgUrl) {
+    return `<div class="vis-thumb ${contain ? 'is-contain' : ''}">
+      <img src="${esc(imgUrl)}" alt="" loading="lazy" decoding="async">
+      ${shortBadge ? `<span class="vis-qty-pill">${esc(shortBadge)}</span>` : ''}
+    </div>`;
+  }
+  return `<div class="vis-thumb">
+    <div class="vis-art-fallback">
+      ${fallbackCoverUrl ? `<img class="vis-art-bg" src="${esc(fallbackCoverUrl)}" alt="" loading="lazy">` : ''}
+      <div class="vis-art-glyph">${glyphSvg(kind)}</div>
+    </div>
+    ${shortBadge ? `<span class="vis-qty-pill">${esc(shortBadge)}</span>` : ''}
+  </div>`;
+}
+
+function classifyBomKind(c) {
   const cat = `${c.category || ''}`.toLowerCase();
-  const name = `${c.name || ''}`.toLowerCase();
+  const nm = `${c.name || ''}`.toLowerCase();
   if (/规则|手册|rulebook|指南/.test(cat)) return 'rulebook';
   if (/版图|面板|地图|棋盘|板块|board|mat|map|tile/.test(cat)) return 'board';
   if (/卡|牌|deck|card/.test(cat)) return 'deck';
   if (/指示物|木质|骰子|模型|立体|token|dice|mini|方块/.test(cat)) return 'token';
-  // Generic category (e.g. "配件"): classify by name, checking board before deck for "卡牌行"
-  if (/规则书|手册|rulebook/.test(name)) return 'rulebook';
-  if (/版图|面板|地图|棋盘|板块|board|mat|轨道/.test(name)) return 'board';
-  if (/卡|牌|deck|card/.test(name)) return 'deck';
+  if (/规则书|手册|rulebook/.test(nm)) return 'rulebook';
+  if (/版图|面板|地图|棋盘|板块|board|mat|轨道/.test(nm)) return 'board';
+  if (/卡|牌|deck|card/.test(nm)) return 'deck';
   return 'token';
 }
 
-function pileSvgIcon(kind) {
-  if (kind === 'rulebook') {
-    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>';
-  }
-  if (kind === 'deck') {
-    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="16" rx="2"/><path d="M16 7h2a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-1"/></svg>';
-  }
-  if (kind === 'board') {
-    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16M3 10h18M3 14h18"/></svg>';
-  }
-  if (kind === 'aid') {
-    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4M12 17h.01"/></svg>';
-  }
-  if (kind === 'sleeves') {
-    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>';
-  }
-  if (kind === 'unbox') {
-    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15 9 22 9.5 16.5 14 18 21 12 17.5 6 21 7.5 14 2 9.5 9 9 12 2"/></svg>';
-  }
-  return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="8.5" r="3.5"/><circle cx="16.5" cy="15.5" r="3.5"/><rect x="13" y="5" width="6" height="6" rx="1"/><polygon points="7 14 11 20 3 20 7 14"/></svg>';
-}
-
-function openTabletop(docId, { pushUrl = true } = {}) {
+function openTabletop(docId, { pushUrl = true, editionId = 'base' } = {}) {
   const g = state.games.find((x) => x.docId === docId);
   if (!g) return;
   if (state.activeView !== 'detail') state.prevListView = state.activeView;
   state.selectedId = docId;
+  state.selectedEditionId = editionId;
   state.selectedDraft = clone(g);
   state.selectedDraft.physical = state.selectedDraft.physical || { boxDimsMm: '', weightGrams: null, sleeveSpecs: [], storageNotes: '', componentSummary: '' };
   state.selectedDraft.components = state.selectedDraft.components || [];
-  // Keep pentagon wall synced to this game's category so returning lands right at its shelf
-  state.activeWallIdx = wallIndexForBucket(g.bucket);
+  state.activeWallIdx = wallIndexForBucket(getFamilyMembers(g)[0].bucket);
 
   setActiveView('detail');
   if (pushUrl) {
@@ -980,726 +759,728 @@ function openTabletop(docId, { pushUrl = true } = {}) {
   }
   renderTabletopPage();
   window.scrollTo({ top: 0, behavior: 'instant' });
-
-  // Preload full card table JSON in background for instant deck inspection
-  ensureCardTableData(g);
 }
 
 function closeTabletop({ updateUrl = true } = {}) {
+  closeZoom();
   closePileModal();
   state.selectedId = null;
   state.selectedDraft = null;
   setActiveView(state.prevListView || 'shelf');
   renderPentagonRoom();
-  if (updateUrl && extractGameTokenFromUrl()) {
-    history.pushState({}, '', '/');
-  }
+  if (updateUrl && extractGameTokenFromUrl()) history.pushState({}, '', '/');
 }
 
 function syncRouteFromUrl() {
   const token = extractGameTokenFromUrl();
-  if (!token) {
-    if (state.activeView === 'detail') closeTabletop({ updateUrl: false });
-    return;
-  }
+  if (!token) { if (state.activeView === 'detail') closeTabletop({ updateUrl: false }); return; }
   const hit = findGameByToken(token);
-  if (hit) {
-    openTabletop(hit.docId, { pushUrl: false });
-  } else {
-    showToast(`未找到编号为 ${token} 的桌游`);
-    closeTabletop({ updateUrl: true });
-  }
+  if (hit) openTabletop(hit.docId, { pushUrl: false });
+  else { showToast(`未找到 ${token}`); closeTabletop({ updateUrl: true }); }
 }
 
 async function copyShareUrl(g) {
   const url = getGameShareUrl(g);
-  try {
-    await navigator.clipboard.writeText(url);
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = url;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
+  try { await navigator.clipboard.writeText(url); } catch {
+    const ta = document.createElement('textarea'); ta.value = url; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
   }
-  showToast(`已复制直达链接：${url}`);
+  showToast(`已复制链接：${url}`);
 }
 
-function buildTabletopPiles(g) {
-  const piles = [];
-  const rbs = g.rulebooks || [];
-  const bom = g.components || [];
-  const icons = g.gameplayIcons || [];
-  const phy = g.physical || {};
-  const sleeves = phy.sleeveSpecs || [];
-  const totalSleeves = sleeves.reduce((s, x) => s + (Number(x.count) || 0), 0);
-  const unbox = findUnboxEntry(g);
-  const cardCount = Number(g.cardTableCount || 0);
-
-  // 1. Rulebook & How-to-Play Pile (always first on the table!)
-  const firstPdf = rbs.find((r) => r.driveUrl);
-  piles.push({
-    key: 'rulebooks',
-    kind: 'rulebook',
-    cssClass: 'pile-rulebook',
-    rot: '-1.1deg',
-    label: '规则书与玩法手册',
-    name: rbs.length ? rbs[0].name.replace(/\.pdf$/i, '') : '规则书与核心玩法',
-    qty: rbs.length ? `${rbs.length} 份 PDF` : (g.howToPlay ? '含图文导览' : '规则入口'),
-    desc: rbs.length
-      ? rbs.map((r) => `${r.name}${r.pages ? ` (${r.pages}页)` : ''}`).join(' · ')
-      : (g.howToPlay && g.howToPlay.hook ? g.howToPlay.hook : '点击查看玩法机制、教学指引与 Google Drive 规则书目录'),
-    footer: firstPdf ? '点击展开或直达 PDF' : '查看玩法与规则入口 →',
-    quickPdfUrl: firstPdf ? firstPdf.driveUrl : '',
-  });
-
-  // 2. 3D HD Physical Unbox Pile (when available — e.g. 历史巨轮 / 内有恶灵 / 景公主)
-  if (unbox) {
-    piles.push({
-      key: 'unbox',
-      kind: 'unbox',
-      cssClass: 'pile-unbox',
-      rot: '0.8deg',
-      label: '3D 实切高清实物模型',
-      name: '全量单卡 3D 翻转 & 裁切版图/指示物',
-      qty: `${unbox.cards_count} 卡 · ${unbox.boards_count} 板`,
-      desc: `已实切 ${unbox.cards_count} 张卡、${unbox.boards_count} 块去边版图与 ${unbox.tokens_count} 枚真实外形指示物`,
-      footer: '进入 3D 高清摆桌展厅 →',
-      unboxUrl: unbox.url,
-    });
-  }
-
-  // 3. BOM Component Piles spread physically on the table
-  let hasDeckPile = false;
-  bom.forEach((c, i) => {
-    const kind = classifyComponentPile(c);
-    if (kind === 'rulebook' && rbs.length > 0) return; // already represented in rulebook booklet
-    if (kind === 'deck') hasDeckPile = true;
-    const rots = ['-0.9deg', '0.7deg', '-0.5deg', '1.1deg', '-0.8deg', '0.4deg'];
-    piles.push({
-      key: `bom-${i}`,
-      kind,
-      cssClass: kind === 'deck' ? 'pile-deck' : (kind === 'board' ? 'pile-board' : 'pile-token'),
-      rot: rots[i % rots.length],
-      label: c.category || (kind === 'deck' ? '卡牌牌库' : kind === 'board' ? '版图与面板' : '指示物与配件'),
-      name: c.name || `配件 #${i + 1}`,
-      qty: c.qty || (c.count ? `×${c.count}` : '1 组'),
-      desc: (c.spec || c.note || c.ruleAnchor || '点击查看物理规格与规则书锚点').replace(/https?:\/\/\S+/g, '[网盘高清原图]'),
-      footer: kind === 'deck'
-        ? (cardCount ? `点击打开牌表（共 ${cardCount} 条）→` : '查看牌组规格与牌套 →')
-        : '点击查看配件详情 →',
-      bomIndex: i,
-      bomItem: c,
-    });
-  });
-
-  // If game has cardTableRows or sleeves but no explicit BOM deck pile, add a dedicated Card Deck pile!
-  if (!hasDeckPile && (cardCount > 0 || sleeves.length > 0)) {
-    piles.push({
-      key: 'cards-all',
-      kind: 'deck',
-      cssClass: 'pile-deck',
-      rot: '-0.7deg',
-      label: '卡牌总牌库',
-      name: cardCount ? `完整卡牌牌表（${cardCount} 条）` : '卡牌与牌套对照',
-      qty: cardCount ? `${cardCount} 条记录` : `${totalSleeves || sleeves.length} 张`,
-      desc: sleeves.length ? sleeves.map((s) => `${s.deck || '卡牌'} ${s.sizeMm || ''}`).join(' · ') : '点击检索全部卡牌名称、牌库分组与卡面效果',
-      footer: '点击打开可搜索牌表 →',
-      bomItem: null,
-    });
-  }
-
-  // 4. Iconography & Player Aid Reference Sheet
-  if (icons.length > 0) {
-    piles.push({
-      key: 'icons',
-      kind: 'aid',
-      cssClass: 'pile-aid',
-      rot: '1.0deg',
-      label: '玩家帮助卡 · 图标速查',
-      name: '核心行动与规则图标速查板',
-      qty: `${icons.length} 项图标`,
-      desc: icons.slice(0, 3).map((ic) => ic.name || ic.symbol).join(' · '),
-      footer: '展开全部图标详解 →',
-    });
-  }
-
-  // 5. Sleeves, Box Dimensions & Storage Organizer Pile
-  piles.push({
-    key: 'sleeves',
-    kind: 'sleeves',
-    cssClass: 'pile-sleeves',
-    rot: '-0.6deg',
-    label: '牌套 · 收纳与个人笔记',
-    name: sleeves.length ? `牌套清单与盒内收纳` : '收藏状态、盒规与个人笔记',
-    qty: totalSleeves ? `约 ${totalSleeves} 套` : (g.location || '个人收纳'),
-    desc: sleeves.length
-      ? sleeves.map((s) => `${s.sizeMm || '待测'}${s.count ? ` ×${s.count}` : ''}`).join(' · ')
-      : (g.notes || '点击记录存放位置、已套牌套、收纳内衬与开局备注'),
-    footer: state.editMode ? '点击编辑收藏与备注 →' : '查看牌套与收纳详情 →',
-  });
-
-  return piles;
-}
-
-function renderTabletopPage() {
+async function renderTabletopPage() {
   const g = state.selectedDraft;
   if (!g) return;
-  const bm = bucketMeta(g.bucket);
+  const members = getFamilyMembers(g);
+  const familyTitle = members.length > 1 ? (g.familyName || displayTitle(g)) : displayTitle(g);
+  const bm = bucketMeta(members[0].bucket);
   const bs = g.bggStats || {};
   const rating = Number(bs.average || g.bggRating || 0);
-  const users = Number(bs.usersRated || 0);
-  const playersTxt = g.playerRange || (g.minPlayers && g.maxPlayers ? `${g.minPlayers}–${g.maxPlayers} 人` : '—');
-  const timeTxt = g.playTimeMin ? `${g.playTimeMin} 分钟` : ((g.jishi && g.jishi.ptime) ? g.jishi.ptime : '—');
-  const jrank = g.jishi && g.jishi.jrank ? `#${g.jishi.jrank}` : '—';
-  const piles = buildTabletopPiles(g);
+  const playersTxt = g.playerRange || (g.minPlayers && g.maxPlayers ? `${g.minPlayers}–${g.maxPlayers}人` : '');
+  const timeTxt = g.playTimeMin ? `${g.playTimeMin}分` : '';
+  const unbox = findUnboxEntry(g);
 
-  const pilesHtml = piles.map((p, idx) => `
-    <div class="table-pile ${p.cssClass}" data-pile-key="${esc(p.key)}" style="--pile-idx:${idx};--pile-rot:${p.rot}" role="button" tabindex="0">
-      <div class="pile-top">
-        <div class="pile-icon-badge" aria-hidden="true">${pileSvgIcon(p.kind)}</div>
-        <span class="pile-qty-badge">${esc(p.qty)}</span>
+  // Load detail JSON (real sliced images + decks + boards + tokens + cardTableRows)
+  const detail = await ensureGameDetail(g);
+  if (state.selectedId !== g.docId) return; // navigated away while loading
+
+  // Build Level 1 Box Columns:
+  // Every sibling box in this Game Family + any internal expansion boxes of the active game
+  const boxColumns = [];
+  for (const m of members) {
+    const isThis = m.docId === g.docId;
+    const baseEd = (isThis && detail && detail.editions && detail.editions.find((e) => e.id === 'base')) || null;
+    const vc = m.visualCounts || {};
+    const mCards = baseEd ? baseEd.cardsCount : (vc.cards || m.cardTableCount || 0);
+    const mBoards = baseEd ? baseEd.boardsCount : (vc.boards || 0);
+    const mTokens = baseEd ? baseEd.tokensCount : (vc.tokens || 0);
+    boxColumns.push({
+      docId: m.docId,
+      editionId: 'base',
+      role: m.boxRole || 'base',
+      name: members.length > 1 ? displayTitle(m) : `${displayTitle(m)} · 基础版`,
+      img: m.coverUrl || (m.previewImgs && m.previewImgs[0]) || '',
+      active: isThis && state.selectedEditionId === 'base',
+      counts: [
+        mCards ? `${mCards} 卡` : '',
+        mBoards ? `${mBoards} 板` : '',
+        mTokens ? `${mTokens} 配件` : ((m.components && m.components.length && !mBoards) ? `${m.components.length} 类配件` : ''),
+      ].filter(Boolean),
+    });
+
+    // If this member has internal expansions (e.g. 新领袖与奇迹扩 / 海洋世界扩), show them as separate columns right beside it!
+    const intExps = (isThis && detail && detail.editions && detail.editions.length > 1)
+      ? detail.editions.filter((e) => e.id !== 'base')
+      : (m.internalExpansions || []);
+    for (const ex of intExps) {
+      // Try finding a real expansion deck cover image
+      let expImg = m.coverUrl || '';
+      if (isThis && detail && detail.decks) {
+        const expDeck = detail.decks.find((dk) => dk.edition === ex.id && dk.coverImg);
+        if (expDeck) expImg = expDeck.coverImg;
+      }
+      boxColumns.push({
+        docId: m.docId,
+        editionId: ex.id,
+        role: 'expansion',
+        name: ex.name,
+        img: expImg,
+        active: isThis && state.selectedEditionId === ex.id,
+        counts: [
+          ex.cardsCount ? `${ex.cardsCount} 卡` : '',
+          ex.boardsCount ? `${ex.boardsCount} 板` : '',
+          ex.tokensCount ? `${ex.tokensCount} 配件` : '',
+        ].filter(Boolean),
+      });
+    }
+  }
+
+  // Filter Level 2 components for the active edition ('base' vs 'exp-...')
+  const ed = state.selectedEditionId;
+  const hasMultipleInternalEditions = detail && detail.editions && detail.editions.length > 1;
+
+  // 1) Rulebooks row items
+  const rbs = g.rulebooks || [];
+
+  // 2) Boards row items
+  let boardTiles = [];
+  if (detail && detail.boards && detail.boards.length) {
+    const filteredBoards = hasMultipleInternalEditions
+      ? detail.boards.filter((b) => (b.edition || 'base') === ed)
+      : detail.boards;
+    const useBoards = filteredBoards.length ? filteredBoards : (ed === 'base' ? detail.boards : []);
+    boardTiles = useBoards.map((b) => ({
+      id: b.id, name: b.name, qty: b.qty > 1 ? `×${b.qty}` : '×1', img: b.img, sub: b.bomName || b.res || '', raw: b,
+    }));
+  } else {
+    const bomBoards = (g.components || []).filter((c) => classifyBomKind(c) === 'board');
+    boardTiles = bomBoards.map((c, i) => ({
+      id: `bom-b-${i}`, name: c.name, qty: c.qty || '×1', img: '', sub: c.category || '版图', raw: c,
+    }));
+  }
+
+  // 3) Card Decks row items
+  let deckTiles = [];
+  if (detail && detail.decks && detail.decks.length) {
+    const filteredDecks = hasMultipleInternalEditions
+      ? detail.decks.filter((dk) => (dk.edition || 'base') === ed)
+      : detail.decks;
+    const useDecks = filteredDecks.length ? filteredDecks : (ed === 'base' ? detail.decks : []);
+    deckTiles = useDecks.map((dk) => ({
+      id: dk.id,
+      name: dk.name.replace(/^\[BOM_\d+\]\s*/, ''),
+      qty: `×${dk.qty}`,
+      img: dk.coverImg || '',
+      sub: `${dk.uniqueCount} 种卡面`,
+      deckObj: dk,
+    }));
+  } else if (detail && detail.cardTableRows && detail.cardTableRows.length) {
+    // Group cardTableRows by deck name
+    const byDk = new Map();
+    for (const r of detail.cardTableRows) {
+      const dn = r.deck || '全部卡牌';
+      if (!byDk.has(dn)) byDk.set(dn, []);
+      byDk.get(dn).push(r);
+    }
+    for (const [dn, rows] of byDk.entries()) {
+      const isExp = /扩|expansion|可选牌/i.test(dn);
+      if (ed !== 'base' && !isExp) continue;
+      if (ed === 'base' && isExp && byDk.size > 1) continue;
+      const tot = rows.reduce((s, r) => s + (Number(r.qty) || 1), 0);
+      deckTiles.push({
+        id: `dk-${dn}`,
+        name: dn.replace(/^\[BOM_\d+\]\s*/, ''),
+        qty: `×${tot}`,
+        img: '',
+        sub: `${rows.length} 种`,
+        rows,
+      });
+    }
+    if (!deckTiles.length && ed === 'base') {
+      const tot = detail.cardTableRows.reduce((s, r) => s + (Number(r.qty) || 1), 0);
+      deckTiles.push({ id: 'dk-all', name: '全部卡牌', qty: `×${tot}`, img: '', sub: `${detail.cardTableRows.length} 种`, rows: detail.cardTableRows });
+    }
+  } else {
+    const bomDecks = (g.components || []).filter((c) => classifyBomKind(c) === 'deck');
+    deckTiles = bomDecks.map((c, i) => ({
+      id: `bom-d-${i}`, name: c.name, qty: c.qty || '牌库', img: '', sub: c.category || '卡牌', raw: c,
+    }));
+  }
+
+  // 4) Tokens & Pieces row items
+  let tokenTiles = [];
+  if (detail && detail.tokens && detail.tokens.length) {
+    const filteredTokens = hasMultipleInternalEditions
+      ? detail.tokens.filter((t) => (t.edition || 'base') === ed)
+      : detail.tokens;
+    const useTokens = filteredTokens.length ? filteredTokens : (ed === 'base' ? detail.tokens : []);
+    tokenTiles = useTokens.map((t) => ({
+      id: t.id, name: t.name, qty: t.qty > 1 ? `×${t.qty}` : '×1', img: t.img, sub: t.bomName || '', raw: t,
+    }));
+  } else {
+    const bomTokens = (g.components || []).filter((c) => classifyBomKind(c) === 'token');
+    tokenTiles = bomTokens.map((c, i) => ({
+      id: `bom-t-${i}`, name: c.name, qty: c.qty || '×1', img: '', sub: c.category || '配件', raw: c,
+    }));
+  }
+
+  const sleeves = (g.physical && g.physical.sleeveSpecs) || [];
+  const icons = g.gameplayIcons || [];
+
+  // Build HTML for Level 1 Box Columns
+  const boxColsHtml = boxColumns.map((bc, idx) => `
+    <button class="box-col-card ${bc.active ? 'active' : ''}" data-col-idx="${idx}" type="button">
+      <div class="box-col-img">
+        ${bc.img ? `<img src="${esc(bc.img)}" alt="${esc(bc.name)}" loading="lazy">` : `<div class="cover-placeholder">${esc(bc.name)}</div>`}
+        <span class="box-role-pill ${bc.role}">${ROLE_LABELS[bc.role] || '版本'}</span>
       </div>
-      <div>
-        <div class="pile-kind">${esc(p.label)}</div>
-        <div class="pile-name">${esc(p.name)}</div>
-        <div class="pile-desc">${esc(p.desc)}</div>
+      <div class="box-col-name" title="${esc(bc.name)}">${esc(bc.name)}</div>
+      <div class="box-col-counts">
+        ${bc.counts.map((c, i) => `<span class="micro-cnt ${i === 0 ? 'gold' : ''}">${esc(c)}</span>`).join('')}
       </div>
-      <div class="pile-footer">
-        <span>${esc(p.footer)}</span>
-        ${p.quickPdfUrl ? `<a class="pile-quick-link" href="${esc(p.quickPdfUrl)}" target="_blank" rel="noopener" data-stop-pile="1">打开 PDF ↗</a>` : ''}
+    </button>`).join('');
+
+  // Build HTML for Level 2 Component Rows
+  const rowsHtml = [];
+
+  // Row A: Card Decks Row (most prominent!)
+  if (deckTiles.length) {
+    const totalCardsSum = deckTiles.reduce((s, d) => {
+      const m = String(d.qty || '').match(/\d+/);
+      return s + (m ? parseInt(m[0], 10) : 0);
+    }, 0);
+    rowsHtml.push(`
+      <section class="comp-row-band">
+        <div class="comp-row-head">
+          <div class="comp-row-title">
+            <span>卡牌牌库</span>
+            <span class="comp-row-count">${deckTiles.length} 组${totalCardsSum ? ` · ${totalCardsSum} 张` : ''}</span>
+          </div>
+          <button class="btn btn-gold btn-sm" data-open-gallery="all-cards" type="button">查看全部单卡图鉴 →</button>
+        </div>
+        <div class="comp-strip">
+          ${deckTiles.slice(0, 24).map((dk, i) => `
+            <button class="vis-tile is-deck" data-open-deck="${i}" type="button" title="${esc(dk.name)}">
+              ${renderVisualThumb(dk.img, g.coverUrl, 'deck', dk.qty, false)}
+              <div class="vis-label">
+                <div class="vis-name">${esc(dk.name)}</div>
+                <div class="vis-sub">${esc(dk.sub)}</div>
+              </div>
+            </button>`).join('')}
+        </div>
+      </section>`);
+  }
+
+  // Row B: Boards & Player Mats Row
+  if (boardTiles.length) {
+    rowsHtml.push(`
+      <section class="comp-row-band">
+        <div class="comp-row-head">
+          <div class="comp-row-title">
+            <span>版图与面板</span>
+            <span class="comp-row-count">${boardTiles.length} 项</span>
+          </div>
+          <button class="btn btn-ghost btn-sm" data-open-gallery="boards" type="button">全部版图 (${boardTiles.length}) →</button>
+        </div>
+        <div class="comp-strip">
+          ${boardTiles.slice(0, 20).map((b, i) => `
+            <button class="vis-tile is-board" data-open-board="${i}" type="button" title="${esc(b.name)}">
+              ${renderVisualThumb(b.img, g.coverUrl, 'board', b.qty, Boolean(b.img))}
+              <div class="vis-label">
+                <div class="vis-name">${esc(b.name)}</div>
+                <div class="vis-sub">${esc(b.sub)}</div>
+              </div>
+            </button>`).join('')}
+        </div>
+      </section>`);
+  }
+
+  // Row C: Tokens / Cubes / Miniatures Row
+  if (tokenTiles.length) {
+    rowsHtml.push(`
+      <section class="comp-row-band">
+        <div class="comp-row-head">
+          <div class="comp-row-title">
+            <span>指示物与立体配件</span>
+            <span class="comp-row-count">${tokenTiles.length} 项</span>
+          </div>
+          <button class="btn btn-ghost btn-sm" data-open-gallery="tokens" type="button">全部指示物 (${tokenTiles.length}) →</button>
+        </div>
+        <div class="comp-strip">
+          ${tokenTiles.slice(0, 24).map((t, i) => `
+            <button class="vis-tile is-token" data-open-token="${i}" type="button" title="${esc(t.name)}">
+              ${renderVisualThumb(t.img, g.coverUrl, 'token', t.qty, Boolean(t.img))}
+              <div class="vis-label">
+                <div class="vis-name">${esc(t.name)}</div>
+                <div class="vis-sub">${esc(t.sub)}</div>
+              </div>
+            </button>`).join('')}
+        </div>
+      </section>`);
+  }
+
+  // Row D: Rulebooks & Sleeves/Icons Row (compact visual strip)
+  const auxTilesHtml = [];
+  if (rbs.length) {
+    rbs.forEach((r, i) => {
+      auxTilesHtml.push(`
+        <a class="vis-tile is-rulebook" href="${esc(r.driveUrl || g.gdriveFolderUrl || '#')}" target="_blank" rel="noopener" title="${esc(r.name)}">
+          <div class="vis-thumb">
+            <div class="vis-art-fallback">
+              ${g.coverUrl ? `<img class="vis-art-bg" src="${esc(g.coverUrl)}" alt="" loading="lazy">` : ''}
+              <div class="vis-art-glyph">${glyphSvg('rulebook')}</div>
+            </div>
+            ${r.pages ? `<span class="vis-qty-pill">${r.pages} 页</span>` : ''}
+            <span class="vis-pdf-pill">PDF ↗</span>
+          </div>
+          <div class="vis-label">
+            <div class="vis-name">${esc(r.name.replace(/\.pdf$/i, ''))}</div>
+            <div class="vis-sub">${esc(formatBytes(r.sizeBytes) || '规则书')}</div>
+          </div>
+        </a>`);
+    });
+  } else {
+    auxTilesHtml.push(`
+      <button class="vis-tile is-rulebook" data-open-gallery="rulebooks" type="button">
+        ${renderVisualThumb('', g.coverUrl, 'rulebook', '规则', false)}
+        <div class="vis-label"><div class="vis-name">规则书与玩法入口</div><div class="vis-sub">点击打开</div></div>
+      </button>`);
+  }
+  if (icons.length) {
+    auxTilesHtml.push(`
+      <button class="vis-tile is-token" data-open-gallery="icons" type="button">
+        ${renderVisualThumb('', g.coverUrl, 'aid', `${icons.length} 项`, false)}
+        <div class="vis-label"><div class="vis-name">图标速查板</div><div class="vis-sub">点击查看</div></div>
+      </button>`);
+  }
+  if (sleeves.length || state.editMode) {
+    const totalSl = sleeves.reduce((a, s) => a + (Number(s.count) || 0), 0);
+    auxTilesHtml.push(`
+      <button class="vis-tile is-token" data-open-gallery="sleeves" type="button">
+        ${renderVisualThumb('', g.coverUrl, 'sleeves', totalSl ? `×${totalSl}` : '收纳', false)}
+        <div class="vis-label"><div class="vis-name">牌套与收纳</div><div class="vis-sub">${esc(sleeves[0] ? (sleeves[0].sizeMm || '规格') : '个人备注')}</div></div>
+      </button>`);
+  }
+
+  rowsHtml.push(`
+    <section class="comp-row-band">
+      <div class="comp-row-head">
+        <div class="comp-row-title">
+          <span>规则书 · 图标 · 牌套</span>
+          <span class="comp-row-count">${rbs.length ? `${rbs.length} 份 PDF` : '快捷资料'}</span>
+        </div>
       </div>
-    </div>
-  `).join('');
+      <div class="comp-strip">${auxTilesHtml.join('')}</div>
+    </section>`);
 
   $('#detailPage').innerHTML = `
     <div class="tabletop-topbar">
-      <div class="tabletop-title-wrap">
-        <button id="backToShelfBtn" class="btn btn-sm" type="button">← 放回${bm.short}书架</button>
-        <div>
-          <h1 class="tabletop-title">${esc(displayTitle(g))}</h1>
-          ${displayEn(g) ? `<div class="tabletop-en">${esc(displayEn(g))}${g.year ? ` (${g.year})` : ''}</div>` : ''}
+      <div class="tabletop-left">
+        <button id="backToShelfBtn" class="btn btn-sm" type="button">← ${bm.short}书架</button>
+        <h1 class="tabletop-title">${esc(familyTitle)}</h1>
+        <div class="tabletop-micro-stats">
+          ${g.rank ? `<span class="stat-badge gold">#${g.rank}</span>` : ''}
+          ${rating > 0 ? `<span class="stat-badge ok">★ ${rating.toFixed(1)}</span>` : ''}
+          ${g.weight ? `<span class="stat-badge">重 ${Number(g.weight).toFixed(1)}</span>` : ''}
+          ${playersTxt ? `<span class="stat-badge">${esc(playersTxt)}</span>` : ''}
+          ${timeTxt ? `<span class="stat-badge">${esc(timeTxt)}</span>` : ''}
         </div>
       </div>
       <div class="tabletop-actions">
-        <button id="tableBasicInfoBtn" class="btn btn-ghost btn-sm" type="button">基本信息卡</button>
-        <button id="copyShareBtn" class="btn btn-ghost btn-sm" type="button">复制直达链接</button>
-        <button id="toggleDetailEditBtn" class="btn btn-ghost btn-sm ${state.editMode ? 'active-toggle' : ''}" type="button">${state.editMode ? '退出编辑' : '编辑信息'}</button>
+        ${unbox ? `<a class="btn btn-gold btn-sm" href="${esc(unbox.url)}">3D 翻牌展厅 →</a>` : ''}
+        ${g.bggId ? `<a class="btn btn-ghost btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}" target="_blank" rel="noopener">BGG ↗</a>` : ''}
+        ${g.gdriveFolderUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">网盘 ↗</a>` : ''}
+        <button id="copyShareBtn" class="btn btn-ghost btn-sm" type="button">分享</button>
+        <button id="toggleDetailEditBtn" class="btn btn-ghost btn-sm ${state.editMode ? 'active-toggle' : ''}" type="button">${state.editMode ? '退出编辑' : '编辑'}</button>
       </div>
     </div>
 
     <div class="tabletop-surface">
-      <div class="table-header-row">
-        <div class="opened-box-lid" id="openedBoxLid" title="点击查看完整基本信息">
-          ${renderCoverImg(g)}
-          <div class="opened-box-badge">已开盒 · 点盒盖看档案</div>
-        </div>
-        <div class="table-brief">
-          <div class="table-brief-metrics">
-            <div class="metric-chip"><span>BGG 排名</span><strong class="gold">${g.rank ? `#${g.rank}` : '未入榜'}</strong></div>
-            <div class="metric-chip"><span>BGG 评分</span><strong class="ok">${rating > 0 ? `${rating.toFixed(2)}` : '—'}${users ? ` (${formatInt(users)})` : ''}</strong></div>
-            <div class="metric-chip"><span>重度 / 难度</span><strong>${g.weight ? `${Number(g.weight).toFixed(2)} / 5` : (DIFF_LABELS[g.difficulty] || '—')}</strong></div>
-            <div class="metric-chip"><span>人数 / 时长</span><strong>${esc(playersTxt)} · ${esc(timeTxt)}</strong></div>
-            <div class="metric-chip"><span>集石 / 位置</span><strong>${esc(jrank)}${g.location ? ` · ${esc(g.location)}` : ''}</strong></div>
-          </div>
-          <div class="table-brief-links">
-            <span class="pill gold">${bm.label}</span>
-            ${g.bggId ? `<a class="btn btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}" target="_blank" rel="noopener">BGG 主页 ↗</a>` : ''}
-            ${g.jishi && g.jishi.url ? `<a class="btn btn-sm" href="${esc(g.jishi.url)}" target="_blank" rel="noopener">集石详情 ↗</a>` : ''}
-            ${g.gdriveFolderUrl ? `<a class="btn btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">Google Drive 资料库 ↗</a>` : ''}
-          </div>
-          <div class="table-instruction">已将「${esc(displayTitle(g))}」的规则书与 ${piles.length} 组配件分堆铺展在桌面上 —— 点击任意一堆查看详细内容：点规则书可直达 PDF，点卡牌可检索全量牌表。</div>
+      <div class="level-heading">
+        <div class="level-heading-title">
+          <span class="level-step-dot">1</span>
+          <span>基础版 · 扩展 · 同系列盒装（${boxColumns.length} 盒分列）</span>
         </div>
       </div>
+      <div class="boxes-columns" id="boxColumnsStrip">${boxColsHtml}</div>
 
-      <div class="table-section-label">
-        <span>桌面已分堆铺展（${piles.length} 堆）</span>
-        <span>${g.cardTableCount ? `已收录 ${g.cardTableCount} 条单卡牌表` : '点击任意配件堆展开明细'}</span>
+      <div class="level-heading">
+        <div class="level-heading-title">
+          <span class="level-step-dot">2</span>
+          <span>盒内配件分行图鉴 · 点击任意一项查看全部单卡 / 实物</span>
+        </div>
       </div>
-      <div class="table-piles-grid" id="tablePilesGrid">${pilesHtml}</div>
+      <div class="component-rows-wrap" id="componentRowsWrap">${rowsHtml.join('')}</div>
     </div>
   `;
 
+  // Bind Topbar
   $('#backToShelfBtn').addEventListener('click', () => closeTabletop());
-  $('#tableBasicInfoBtn').addEventListener('click', () => openQuickInfo(g.docId));
-  $('#openedBoxLid').addEventListener('click', () => openQuickInfo(g.docId));
   $('#copyShareBtn').addEventListener('click', () => copyShareUrl(g));
   $('#toggleDetailEditBtn').addEventListener('click', () => {
     state.editMode = !state.editMode;
     renderAll();
-    if (state.editMode) openSleevesAndStorageModal(g);
+    if (state.editMode) openSleevesModal(g);
   });
 
-  // Bind clicks on every tabletop pile
-  $$('[data-stop-pile]', $('#tablePilesGrid')).forEach((a) => {
-    a.addEventListener('click', (e) => e.stopPropagation());
+  // Bind Level 1 Box Column switching
+  $$('[data-col-idx]', $('#boxColumnsStrip')).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const col = boxColumns[Number(btn.dataset.colIdx)];
+      if (!col) return;
+      if (col.docId !== g.docId) {
+        openTabletop(col.docId, { editionId: col.editionId });
+      } else {
+        state.selectedEditionId = col.editionId;
+        renderTabletopPage();
+      }
+    });
   });
-  $$('.table-pile', $('#tablePilesGrid')).forEach((el) => {
-    const key = el.dataset.pileKey;
-    const pile = piles.find((p) => p.key === key);
-    if (!pile) return;
-    const activate = () => openTablePile(g, pile);
-    el.addEventListener('click', activate);
-    el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
+
+  // Bind Level 2 -> Level 3 Drill-Down Galleries
+  const wrap = $('#componentRowsWrap');
+  $$('[data-open-deck]', wrap).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.openDeck);
+      openCardsGalleryModal(g, detail, deckTiles, idx);
+    });
+  });
+  $$('[data-open-board]', wrap).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = boardTiles[Number(btn.dataset.openBoard)];
+      if (item && item.img) openZoomLightbox(item.img, item.name, item.qty, item.sub, '');
+      else openPieceGalleryModal(g, 'boards', boardTiles);
+    });
+  });
+  $$('[data-open-token]', wrap).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = tokenTiles[Number(btn.dataset.openToken)];
+      if (item && item.img) openZoomLightbox(item.img, item.name, item.qty, item.sub, '');
+      else openPieceGalleryModal(g, 'tokens', tokenTiles);
+    });
+  });
+  $$('[data-open-gallery]', wrap).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.openGallery;
+      if (target === 'all-cards') openCardsGalleryModal(g, detail, deckTiles, -1);
+      else if (target === 'boards') openPieceGalleryModal(g, 'boards', boardTiles);
+      else if (target === 'tokens') openPieceGalleryModal(g, 'tokens', tokenTiles);
+      else if (target === 'rulebooks') openRulebooksModal(g);
+      else if (target === 'icons') openIconsModal(g);
+      else if (target === 'sleeves') openSleevesModal(g);
     });
   });
 }
 
 /* =========================================================================
-   TABLETOP PILE INSPECTOR MODALS (Rulebooks PDF / Card Table / BOM / Icons / Sleeves)
+   LEVEL 3: PURE VISUAL DRILL-DOWN GALLERIES (EVERY SINGLE CARD / BOARD / TOKEN)
    ========================================================================= */
-function openPileModal(kicker, title, bodyHtml) {
+function openPileModal(kicker, title, html) {
   $('#pileModalKicker').textContent = kicker;
   $('#pileModalTitle').textContent = title;
-  $('#pileModalBody').innerHTML = bodyHtml;
+  $('#pileModalBody').innerHTML = html;
   $('#pileModalOverlay').hidden = false;
 }
+function closePileModal() { $('#pileModalOverlay').hidden = true; }
 
-function closePileModal() {
-  state.activePileModal = null;
-  $('#pileModalOverlay').hidden = true;
+function openZoomLightbox(imgUrl, title, qtyBadge, subtitle, effectText) {
+  $('#cardZoomBody').innerHTML = `
+    <h3 class="zoom-title">${esc(title)}</h3>
+    <div class="pill-row" style="margin-bottom:10px">
+      ${qtyBadge ? `<span class="pill gold">数量 ${esc(qtyBadge)}</span>` : ''}
+      ${subtitle ? `<span class="pill">${esc(subtitle)}</span>` : ''}
+    </div>
+    ${imgUrl ? `<div class="zoom-img-wrap"><img src="${esc(imgUrl)}" alt="${esc(title)}"></div>` : ''}
+    ${effectText ? `<div class="zoom-effect">${esc(effectText)}</div>` : ''}
+  `;
+  $('#cardZoomOverlay').hidden = false;
+}
+function closeZoom() { $('#cardZoomOverlay').hidden = true; }
+
+function openCardsGalleryModal(g, detail, deckTiles, initialDeckIdx) {
+  // Normalize all cards across deckTiles into uniform visual card entries
+  const normalizedDecks = deckTiles.map((dt) => {
+    if (dt.deckObj && dt.deckObj.cards) {
+      return {
+        id: dt.id,
+        name: dt.name,
+        cards: dt.deckObj.cards.map((c) => ({
+          id: c.id, name: c.name, qty: c.qty || 1, img: c.img || '', deck: dt.name, effect: c.effect || c.kind || '',
+        })),
+      };
+    }
+    if (dt.rows) {
+      return {
+        id: dt.id,
+        name: dt.name,
+        cards: dt.rows.map((r) => ({
+          id: r.id || '', name: r.name || 'Card', qty: Number(r.qty) || 1, img: '', deck: dt.name, effect: r.effect || '',
+        })),
+      };
+    }
+    return {
+      id: dt.id,
+      name: dt.name,
+      cards: [{ id: '', name: dt.name, qty: dt.qty || 1, img: '', deck: dt.name, effect: (dt.raw && dt.raw.spec) || '' }],
+    };
+  });
+
+  const allCards = normalizedDecks.flatMap((d) => d.cards);
+  let activeDeckId = (initialDeckIdx >= 0 && normalizedDecks[initialDeckIdx]) ? normalizedDecks[initialDeckIdx].id : 'ALL';
+  const totalCopies = allCards.reduce((s, c) => s + (Number(c.qty) || 1), 0);
+
+  openPileModal(
+    `${displayTitle(g)} · 第 3 层单卡图鉴`,
+    `卡牌全览（${totalCopies} 张 · ${allCards.length} 种卡面）`,
+    `
+      <div class="gallery-toolbar">
+        <input id="cardGallerySearch" type="search" placeholder="搜索卡名 / 编号 / 效果…" autocomplete="off">
+        <span id="cardGalleryCount" class="pill gold"></span>
+      </div>
+      ${normalizedDecks.length > 1 ? `<div class="pill-row" id="deckFilterRow" style="margin-bottom:12px">
+        <button class="pill clickable ${activeDeckId === 'ALL' ? 'active' : ''}" data-dk="ALL" type="button">全部 (${allCards.length})</button>
+        ${normalizedDecks.map((d) => `<button class="pill clickable ${activeDeckId === d.id ? 'active' : ''}" data-dk="${esc(d.id)}" type="button">${esc(d.name)} (${d.cards.length})</button>`).join('')}
+      </div>` : ''}
+      <div class="gallery-card-grid" id="cardGalleryGrid"></div>
+    `
+  );
+
+  const renderGrid = () => {
+    const q = ($('#cardGallerySearch').value || '').trim().toLowerCase();
+    const list = allCards.filter((c) => {
+      if (activeDeckId !== 'ALL') {
+        const dkObj = normalizedDecks.find((d) => d.id === activeDeckId);
+        if (dkObj && c.deck !== dkObj.name) return false;
+      }
+      if (!q) return true;
+      return `${c.id} ${c.name} ${c.deck} ${c.effect}`.toLowerCase().includes(q);
+    });
+    const copiesShown = list.reduce((s, c) => s + (Number(c.qty) || 1), 0);
+    $('#cardGalleryCount').textContent = `${copiesShown} 张 / ${list.length} 种`;
+
+    const grid = $('#cardGalleryGrid');
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1">没有匹配的卡牌</div>';
+      return;
+    }
+
+    // Cap initial render at 240 cards for ultra-fast smooth rendering (Frosthaven has 1737!), with 1-click "加载更多"
+    let limit = 240;
+    const paint = () => {
+      const slice = list.slice(0, limit);
+      grid.innerHTML = slice.map((c, idx) => `
+        <button class="g-item" data-card-idx="${idx}" type="button" title="${esc(c.name)}">
+          <div class="g-item-img">
+            ${c.img
+              ? `<img src="${esc(c.img)}" alt="${esc(c.name)}" loading="lazy" decoding="async">`
+              : `<div class="card-text-face">
+                  <div class="card-text-face-id">${esc(c.id || 'CARD')}</div>
+                  <div class="card-text-face-title">${esc(c.name)}</div>
+                  <div class="card-text-face-deck">${esc(c.deck)}</div>
+                </div>`}
+            <span class="vis-qty-pill">×${esc(c.qty)}</span>
+          </div>
+          <div class="g-item-cap">
+            <div class="g-item-name">${esc(c.name)}</div>
+            <div class="g-item-sub">${esc(c.deck)}</div>
+          </div>
+        </button>`).join('') + (list.length > limit ? `<div style="grid-column:1/-1;text-align:center;padding:12px"><button id="loadMoreCardsBtn" class="btn btn-gold" type="button">继续加载（剩余 ${list.length - limit} 种卡面）</button></div>` : '');
+
+      $$('[data-card-idx]', grid).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const c = slice[Number(btn.dataset.cardIdx)];
+          if (c) openZoomLightbox(c.img, c.name, `×${c.qty}`, c.deck, c.effect);
+        });
+      });
+      const more = $('#loadMoreCardsBtn', grid);
+      if (more) more.addEventListener('click', () => { limit += 240; paint(); });
+    };
+    paint();
+  };
+
+  renderGrid();
+  $('#cardGallerySearch').addEventListener('input', renderGrid);
+  $$('[data-dk]', $('#pileModalBody')).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeDeckId = btn.dataset.dk;
+      $$('[data-dk]', $('#pileModalBody')).forEach((b) => b.classList.toggle('active', b === btn));
+      renderGrid();
+    });
+  });
 }
 
-async function openTablePile(g, pile) {
-  if (pile.key === 'unbox' && pile.unboxUrl) {
-    window.location.href = pile.unboxUrl;
-    return;
-  }
-  if (pile.key === 'rulebooks') {
-    openRulebooksModal(g);
-    return;
-  }
-  if (pile.kind === 'deck') {
-    await openCardDeckModal(g, pile);
-    return;
-  }
-  if (pile.key === 'icons') {
-    openIconsModal(g);
-    return;
-  }
-  if (pile.key === 'sleeves') {
-    openSleevesAndStorageModal(g);
-    return;
-  }
-  openSingleBomModal(g, pile.bomItem);
+function openPieceGalleryModal(g, kind, items) {
+  const isBoard = kind === 'boards';
+  const gridCls = isBoard ? 'gallery-board-grid' : 'gallery-token-grid';
+  const label = isBoard ? '版图与面板' : '指示物与立体配件';
+  openPileModal(
+    `${displayTitle(g)} · 第 3 层${label}`,
+    `${label}图鉴（${items.length} 项）`,
+    `<div class="${gridCls}" id="pieceGalleryGrid">${items.map((it, idx) => `
+      <button class="g-item" data-piece-idx="${idx}" type="button">
+        <div class="g-item-img ${it.img ? 'is-contain' : ''}">
+          ${it.img
+            ? `<img src="${esc(it.img)}" alt="${esc(it.name)}" loading="lazy" decoding="async">`
+            : `<div class="vis-art-fallback">${g.coverUrl ? `<img class="vis-art-bg" src="${esc(g.coverUrl)}" alt="">` : ''}<div class="vis-art-glyph">${glyphSvg(isBoard ? 'board' : 'token')}</div></div>`}
+          <span class="vis-qty-pill">${esc(it.qty)}</span>
+        </div>
+        <div class="g-item-cap">
+          <div class="g-item-name">${esc(it.name)}</div>
+          <div class="g-item-sub">${esc(it.sub || label)}</div>
+        </div>
+      </button>`).join('')}</div>`
+  );
+  $$('[data-piece-idx]', $('#pieceGalleryGrid')).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const it = items[Number(btn.dataset.pieceIdx)];
+      if (it) openZoomLightbox(it.img, it.name, it.qty, it.sub, (it.raw && (it.raw.spec || it.raw.note)) || '');
+    });
+  });
 }
 
 function openRulebooksModal(g) {
   const rbs = g.rulebooks || [];
-  const htp = g.howToPlay || null;
-  const tags = Array.from(new Set([
-    ...(g.jishi && g.jishi.mode ? [g.jishi.mode] : []),
-    ...(g.jishi && g.jishi.theme ? [g.jishi.theme] : []),
-    ...(g.jishi && g.jishi.tags ? g.jishi.tags : []),
-    ...(g.mechanics || []),
-    ...(g.categories || []),
-  ].filter(Boolean)));
-
-  const pdfListHtml = rbs.length
-    ? `<div style="margin-bottom:16px">
-        <div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:8px">规则书与帮助文档（点击直接跳转 PDF）</div>
-        <div class="resource-list">${rbs.map((r) => `
+  openPileModal(
+    `${displayTitle(g)} · 规则书`,
+    '规则书 PDF 直达',
+    rbs.length
+      ? `<div class="resource-list">${rbs.map((r) => `
           <div class="list-card">
-            <div>
-              <div class="list-card-title">${esc(r.name)}</div>
-              <div class="list-card-sub">${[r.ext ? r.ext.toUpperCase().replace(/^\./, '') : 'PDF', r.pages ? `${r.pages} 页` : '', formatBytes(r.sizeBytes)].filter(Boolean).join(' · ')}</div>
-            </div>
-            ${r.driveUrl ? `<a class="btn btn-gold btn-sm" href="${esc(r.driveUrl)}" target="_blank" rel="noopener">打开规则书 PDF ↗</a>` : ''}
-          </div>`).join('')}</div>
-      </div>`
-    : `<div class="summary-quote">
-        本游戏暂未单独索引 PDF 文件链接。你可以直接访问：
-        <div class="pill-row" style="margin-top:8px">
-          ${g.gdriveFolderUrl ? `<a class="btn btn-gold btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">打开 Google Drive 游戏目录 ↗</a>` : ''}
-          ${g.bggId ? `<a class="btn btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}/files" target="_blank" rel="noopener">前往 BGG Files 规则书区 ↗</a>` : ''}
-        </div>
-      </div>`;
-
-  const htpHtml = htp
-    ? `${htp.hook ? `<div class="hook-box">${esc(htp.hook)}</div>` : ''}
-       ${htp.coreFlow && htp.coreFlow.length ? `<div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:7px">核心回合流程</div><ol class="flow-list">${htp.coreFlow.map((s, i) => `<li><span class="flow-num">${i + 1}</span><div>${esc(s)}</div></li>`).join('')}</ol>` : ''}
-       ${htp.commonMistakes && htp.commonMistakes.length ? `<div class="summary-quote"><strong>常见易错点提醒：</strong><br>${htp.commonMistakes.map((m) => `• ${esc(m)}`).join('<br>')}</div>` : ''}
-       ${htp.videos && htp.videos.length ? `<div style="margin-bottom:14px"><div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:6px">精选教学视频</div><div class="resource-list">${htp.videos.map((v) => `
-         <div class="list-card">
-           <div><div class="list-card-title">[${esc(v.platform || v.lang)}] ${esc(v.title)}</div><div class="list-card-sub">${esc(v.creator || '')}</div></div>
-           <a class="btn btn-sm" href="${esc(v.url)}" target="_blank" rel="noopener">观看 ↗</a>
-         </div>`).join('')}</div></div>` : ''}`
-    : '';
-
-  const tagsHtml = tags.length
-    ? `<div><div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:6px">核心机制与题材标签</div><div class="pill-row">${tags.map((t) => `<span class="pill">${esc(t)}</span>`).join('')}</div></div>`
-    : '';
-
-  openPileModal(`${displayTitle(g)} · 桌面规则书堆`, '规则书 PDF 与玩法指南', `${pdfListHtml}${htpHtml}${tagsHtml}`);
-}
-
-async function openCardDeckModal(g, pile) {
-  const bom = pile.bomItem;
-  const sleeves = (g.physical && g.physical.sleeveSpecs) || [];
-  const unbox = findUnboxEntry(g);
-
-  openPileModal(
-    `${displayTitle(g)} · 桌面卡牌堆`,
-    bom ? bom.name : '完整卡牌牌表',
-    '<div class="empty-state">正在加载完整牌表…</div>'
-  );
-
-  const allRows = await ensureCardTableData(g);
-  const decks = Array.from(new Set(allRows.map((r) => r.deck).filter(Boolean)));
-
-  // Pick a sensible initial deck filter if the clicked BOM matches a unique deck keyword
-  let activeDeck = 'ALL';
-  if (bom && decks.length > 1) {
-    const bn = `${bom.name || ''} ${bom.category || ''}`;
-    const keywords = ['早期', '中期', '后期', '内政', '军事', '事件', '人物', '奇迹', '行动', '起始'];
-    for (const kw of keywords) {
-      if (bn.includes(kw)) {
-        const hits = decks.filter((d) => d.includes(kw));
-        if (hits.length === 1) { activeDeck = hits[0]; break; }
-      }
-    }
-  }
-
-  const bomSummaryHtml = bom
-    ? `<div class="summary-quote">
-        <strong>${esc(bom.name)}</strong>${bom.qty ? ` · 数量：<span style="color:var(--gold)">${esc(bom.qty)}</span>` : ''}<br>
-        ${linkifySpec(bom.spec || bom.note || '')}
-        ${bom.ruleAnchor ? `<div class="icon-ref">规则锚点：${esc(bom.ruleAnchor)}</div>` : ''}
-      </div>`
-    : '';
-
-  const unboxHtml = unbox
-    ? `<div class="list-card" style="margin-bottom:12px;border-color:rgba(226,188,110,0.45)">
-        <div>
-          <div class="list-card-title" style="color:var(--gold)">该游戏支持 3D 实切单卡高清正反面翻转</div>
-          <div class="list-card-sub">已高清实切 ${unbox.cards_count} 张卡面，可直接进入 3D 展厅逐张查看卡图</div>
-        </div>
-        <a class="btn btn-gold btn-sm" href="${esc(unbox.url)}">看 3D 实切卡面 →</a>
-      </div>`
-    : '';
-
-  const sleevesHtml = sleeves.length
-    ? `<div style="margin-top:14px">
-        <div style="font-size:12.5px;font-weight:600;color:var(--gold);margin-bottom:6px">牌套尺寸参考</div>
-        <div class="pill-row">${sleeves.map((s) => `<span class="pill gold">${esc(s.deck || '卡牌')} · ${esc(s.sizeMm || '待测')}${s.count ? ` ×${s.count}` : ''}</span>`).join('')}</div>
-      </div>`
-    : '';
-
-  const tableShell = allRows.length
-    ? `<div class="card-search-bar">
-        <input id="cardTableSearch" type="search" placeholder="搜索卡牌名称、卡面效果、编号或牌库（共 ${allRows.length} 条）…" autocomplete="off">
-        <span id="cardTableCountLabel" class="pill gold">${allRows.length} 条</span>
-      </div>
-      ${decks.length > 1 ? `<div class="pill-row" id="cardDeckPills" style="margin-bottom:10px">
-        <button class="pill clickable ${activeDeck === 'ALL' ? 'active' : ''}" data-deck="ALL" type="button">全部牌库 (${allRows.length})</button>
-        ${decks.map((dk) => {
-          const cnt = allRows.filter((r) => r.deck === dk).length;
-          return `<button class="pill clickable ${activeDeck === dk ? 'active' : ''}" data-deck="${esc(dk)}" type="button">${esc(dk)} (${cnt})</button>`;
-        }).join('')}
-      </div>` : ''}
-      <div class="bom-table-wrap">
-        <table class="data-table">
-          <thead><tr><th>编号</th><th>卡牌名称</th><th>数量</th><th>所属牌库</th><th>卡面效果 / 说明</th></tr></thead>
-          <tbody id="cardTableTbody"></tbody>
-        </table>
-      </div>`
-    : '<div class="empty-state" style="padding:20px">本游戏暂未录入逐张单卡牌表，上方已展示该牌库的配件清单与牌套规格。</div>';
-
-  $('#pileModalBody').innerHTML = `${unboxHtml}${bomSummaryHtml}${tableShell}${sleevesHtml}`;
-
-  if (allRows.length) {
-    const renderRows = () => {
-      const q = ($('#cardTableSearch').value || '').trim().toLowerCase();
-      const matched = allRows.filter((r) => {
-        if (activeDeck !== 'ALL' && r.deck !== activeDeck) return false;
-        if (!q) return true;
-        return `${r.id || ''} ${r.name || ''} ${r.deck || ''} ${r.effect || ''}`.toLowerCase().includes(q);
-      });
-      $('#cardTableCountLabel').textContent = `显示 ${matched.length} / ${allRows.length} 条`;
-      $('#cardTableTbody').innerHTML = matched.length
-        ? matched.map((r) => `
-          <tr>
-            <td style="white-space:nowrap;color:var(--ink-3);font-variant-numeric:tabular-nums">${esc(r.id || '—')}</td>
-            <td><strong>${esc(r.name || '—')}</strong></td>
-            <td class="bom-qty">${esc(r.qty || '1')}</td>
-            <td style="color:var(--ink-3);font-size:11.5px">${esc(r.deck || '—')}</td>
-            <td style="color:var(--ink-2)">${esc(r.effect || '—')}</td>
-          </tr>`).join('')
-        : '<tr><td colspan="5" style="text-align:center;color:var(--ink-3);padding:20px">没有匹配的卡牌</td></tr>';
-    };
-
-    renderRows();
-    $('#cardTableSearch').addEventListener('input', renderRows);
-    $$('[data-deck]', $('#pileModalBody')).forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeDeck = btn.dataset.deck;
-        $$('[data-deck]', $('#pileModalBody')).forEach((b) => b.classList.toggle('active', b === btn));
-        renderRows();
-      });
-    });
-  }
-}
-
-function openSingleBomModal(g, bom) {
-  if (!bom) return;
-  const unbox = findUnboxEntry(g);
-  const allBom = g.components || [];
-  openPileModal(
-    `${displayTitle(g)} · ${bom.category || '桌面配件堆'}`,
-    bom.name || '配件详情',
-    `
-      <div class="summary-quote">
-        <div style="margin-bottom:6px">
-          <span class="pill gold">${esc(bom.category || '配件')}</span>
-          ${bom.qty ? `<span class="pill ok" style="margin-left:6px">数量：${esc(bom.qty)}</span>` : ''}
-        </div>
-        <div style="margin-top:8px;color:var(--ink)">${linkifySpec(bom.spec || bom.note || '暂无进一步物理规格描述')}</div>
-        ${bom.ruleAnchor ? `<div class="icon-ref" style="margin-top:8px">规则书出处：${esc(bom.ruleAnchor)}</div>` : ''}
-      </div>
-      ${unbox ? `<div class="list-card" style="margin-bottom:14px;border-color:rgba(226,188,110,0.45)">
-        <div>
-          <div class="list-card-title" style="color:var(--gold)">支持 3D 实物去边版图与真实外形指示物查看</div>
-          <div class="list-card-sub">前往 3D 开盒展厅直接放大审视实物切图</div>
-        </div>
-        <a class="btn btn-gold btn-sm" href="${esc(unbox.url)}">打开 3D 实物图鉴 →</a>
-      </div>` : ''}
-      <div style="font-size:12.5px;font-weight:600;color:var(--gold);margin-bottom:8px">本盒全部配件总览（${allBom.length} 类）</div>
-      <div class="bom-table-wrap">
-        <table class="data-table">
-          <thead><tr><th>类别</th><th>配件名称</th><th>数量</th><th>规格说明</th></tr></thead>
-          <tbody>${allBom.map((c) => `
-            <tr style="${c === bom ? 'background:rgba(226,188,110,0.1)' : ''}">
-              <td><span class="pill">${esc(c.category || '配件')}</span></td>
-              <td><strong>${esc(c.name || '')}</strong></td>
-              <td class="bom-qty">${esc(c.qty || '—')}</td>
-              <td style="color:var(--ink-2)">${linkifySpec(c.spec || c.note || '—')}</td>
-            </tr>`).join('')}</tbody>
-        </table>
-      </div>
-    `
+            <div><div class="list-card-title">${esc(r.name)}</div><div class="list-card-sub">${[r.pages ? `${r.pages} 页` : '', formatBytes(r.sizeBytes)].filter(Boolean).join(' · ')}</div></div>
+            ${r.driveUrl ? `<a class="btn btn-gold btn-sm" href="${esc(r.driveUrl)}" target="_blank" rel="noopener">打开 PDF ↗</a>` : ''}
+          </div>`).join('')}</div>`
+      : `<div class="pill-row">
+          ${g.gdriveFolderUrl ? `<a class="btn btn-gold" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">Google Drive 资料库 ↗</a>` : ''}
+          ${g.bggId ? `<a class="btn" href="https://boardgamegeek.com/boardgame/${g.bggId}/files" target="_blank" rel="noopener">BGG Files 规则书区 ↗</a>` : ''}
+        </div>`
   );
 }
 
 function openIconsModal(g) {
   const icons = g.gameplayIcons || [];
   openPileModal(
-    `${displayTitle(g)} · 玩家帮助卡`,
-    `核心机制与规则图标速查（${icons.length} 项）`,
-    icons.length
-      ? `<div class="icon-guide-grid">${icons.map((ic) => `
-          <div class="icon-guide-card">
-            <div class="icon-guide-top">
-              ${ic.symbol && ic.symbol !== ic.name ? `<span class="icon-sym">${esc(ic.symbol)}</span>` : ''}
-              <span class="icon-name">${esc(ic.name || ic.symbol || '')}</span>
-            </div>
-            <div class="icon-meaning">${esc(ic.meaning || '')}</div>
-            ${ic.ruleRef ? `<div class="icon-ref">出处：${esc(ic.ruleRef)}</div>` : ''}
-          </div>`).join('')}</div>`
-      : '<div class="empty-state">暂无图标速查记录</div>'
+    `${displayTitle(g)} · 图标速查`,
+    `核心图标（${icons.length} 项）`,
+    `<div class="icon-guide-grid">${icons.map((ic) => `
+      <div class="icon-guide-card">
+        <div>${ic.symbol && ic.symbol !== ic.name ? `<span class="icon-sym">${esc(ic.symbol)}</span>` : ''}<span class="icon-name">${esc(ic.name || ic.symbol || '')}</span></div>
+        <div class="icon-meaning">${esc(ic.meaning || '')}</div>
+      </div>`).join('')}</div>`
   );
 }
 
-function openSleevesAndStorageModal(g) {
+function openSleevesModal(g) {
   const phy = g.physical || {};
   const sleeves = phy.sleeveSpecs || [];
-  const totalSleeves = sleeves.reduce((a, s) => a + (Number(s.count) || 0), 0);
-
-  const sleevesTable = sleeves.length
-    ? `<div style="margin-bottom:16px">
-        <div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:8px">牌套规格与张数${totalSleeves ? `（合计约 ${totalSleeves} 张）` : ''}</div>
-        <div class="bom-table-wrap"><table class="data-table">
-          <thead><tr><th>牌库 / 卡组</th><th>尺寸 (mm)</th><th>张数</th><th>规格备注</th></tr></thead>
-          <tbody>${sleeves.map((s) => `
-            <tr>
-              <td><strong>${esc(s.deck || '卡牌')}</strong></td>
-              <td style="white-space:nowrap">${esc(s.sizeMm || '—')}</td>
-              <td class="bom-qty">${esc(s.count || '—')}</td>
-              <td style="color:var(--ink-3)">${esc(s.note || '—')}</td>
-            </tr>`).join('')}</tbody>
-        </table></div>
-      </div>`
-    : '<div class="summary-quote">暂未收录牌套规格数据。</div>';
-
-  const personalSection = state.editMode
-    ? `<div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:8px">个人收藏编辑（自动保存在本地浏览器）</div>
-      <div class="form-grid" id="personalEditForm">
+  const sleevesHtml = sleeves.length
+    ? `<div class="pill-row" style="margin-bottom:14px">${sleeves.map((s) => `<span class="pill gold">${esc(s.deck || '卡牌')} · ${esc(s.sizeMm || '待测')}${s.count ? ` ×${s.count}` : ''}</span>`).join('')}</div>`
+    : '';
+  const editHtml = state.editMode
+    ? `<div class="form-grid" id="personalEditForm">
         <label class="field"><span>中文名</span><input data-f="zhName" value="${esc(g.zhName || g.name || '')}"></label>
         <label class="field"><span>英文原名</span><input data-f="enName" value="${esc(g.enName || '')}"></label>
-        <label class="field"><span>所属书架</span>
-          <select data-f="bucket">
-            ${PENTAGON_WALLS.map((w) => `<option value="${w.id}" ${normalizeBucket(g.bucket) === w.id ? 'selected' : ''}>${w.label}</option>`).join('')}
-          </select>
-        </label>
-        <label class="field"><span>存放位置</span><input data-f="location" value="${esc(g.location || '')}" placeholder="客厅 / 卧室"></label>
-        <label class="field"><span>BGG ID</span><input data-f="bggId" type="number" min="0" value="${esc(g.bggId ?? '')}"></label>
-        <label class="field"><span>版本 / 语言</span><input data-f="edition" value="${esc(g.edition || '')}" placeholder="中文版 / 典藏版"></label>
-        <label class="field"><span>盒尺寸 (mm)</span><input data-phy="boxDimsMm" value="${esc(phy.boxDimsMm || '')}" placeholder="295×295×70"></label>
-        <label class="field"><span>重量 (g)</span><input data-phy="weightGrams" type="number" min="0" value="${esc(phy.weightGrams ?? '')}"></label>
+        <label class="field"><span>所属书架</span><select data-f="bucket">${PENTAGON_WALLS.map((w) => `<option value="${w.id}" ${normalizeBucket(g.bucket) === w.id ? 'selected' : ''}>${w.label}</option>`).join('')}</select></label>
+        <label class="field"><span>存放位置</span><input data-f="location" value="${esc(g.location || '')}"></label>
         <div class="span-2 check-row">
           <label class="check-item"><input type="checkbox" data-c="sleeves" ${g.sleeves ? 'checked' : ''}> 已套牌套</label>
-          <label class="check-item"><input type="checkbox" data-c="organizer" ${g.organizer ? 'checked' : ''}> 有收纳内衬</label>
-          <label class="check-item"><input type="checkbox" data-c="upgrades" ${g.upgrades ? 'checked' : ''}> 有配件升级</label>
+          <label class="check-item"><input type="checkbox" data-c="organizer" ${g.organizer ? 'checked' : ''}> 有收纳</label>
+          <label class="check-item"><input type="checkbox" data-c="upgrades" ${g.upgrades ? 'checked' : ''}> 有升级</label>
         </div>
-        <label class="field span-2"><span>个人备注 / 开局提醒</span><textarea data-f="notes" rows="3">${esc(g.notes || '')}</textarea></label>
+        <label class="field span-2"><span>备注</span><textarea data-f="notes" rows="2">${esc(g.notes || '')}</textarea></label>
         <div class="span-2 form-actions">
-          <button id="deleteGameBtn" class="btn btn-danger btn-sm" type="button">从书架移除</button>
-          <button id="saveGameBtn" class="btn btn-primary" type="button">保存修改</button>
+          <button id="deleteGameBtn" class="btn btn-danger btn-sm" type="button">移除</button>
+          <button id="saveGameBtn" class="btn btn-primary" type="button">保存</button>
         </div>
       </div>`
     : `<div class="pill-row" style="margin-bottom:12px">
-        <span class="pill gold">状态：${esc(STATUS_LABELS[g.status] || '已收藏')}</span>
-        ${g.location ? `<span class="pill">位置：${esc(g.location)}</span>` : ''}
-        ${g.edition ? `<span class="pill">版本：${esc(g.edition)}</span>` : ''}
+        <span class="pill gold">${esc(STATUS_LABELS[g.status] || '已收藏')}</span>
+        ${g.location ? `<span class="pill">${esc(g.location)}</span>` : ''}
         ${g.sleeves ? '<span class="pill ok">✓ 已套牌套</span>' : ''}
-        ${g.organizer ? '<span class="pill ok">✓ 有收纳内衬</span>' : ''}
-        ${g.upgrades ? '<span class="pill ok">✓ 有配件升级</span>' : ''}
-        ${phy.boxDimsMm ? `<span class="pill">盒规：${esc(phy.boxDimsMm)} mm</span>` : ''}
+        ${g.organizer ? '<span class="pill ok">✓ 有收纳</span>' : ''}
       </div>
-      ${g.notes ? `<div class="summary-quote">${esc(g.notes)}</div>` : ''}
-      <button id="enterEditFromModalBtn" class="btn btn-sm" type="button">开启编辑模式修改收纳与备注</button>`;
+      <button id="enterEditFromModalBtn" class="btn btn-sm" type="button">编辑收藏与备注</button>`;
 
-  openPileModal(`${displayTitle(g)} · 牌套与收纳盒`, '牌套规格、收纳状态与个人笔记', `${sleevesTable}${personalSection}`);
+  openPileModal(`${displayTitle(g)} · 牌套与收纳`, '牌套规格与个人收纳', `${sleevesHtml}${editHtml}`);
 
   if (state.editMode) {
     const form = $('#personalEditForm');
-    $$('[data-f]', form).forEach((el) => {
-      el.addEventListener('input', () => {
-        const k = el.dataset.f;
-        if (k === 'bggId') g[k] = Number(el.value) > 0 ? Number(el.value) : null;
-        else g[k] = el.value;
-        if (k === 'zhName' && el.value.trim()) g.name = el.value.trim();
-      });
-    });
-    $$('[data-phy]', form).forEach((el) => {
-      el.addEventListener('input', () => {
-        const k = el.dataset.phy;
-        g.physical[k] = k === 'weightGrams' ? (el.value === '' ? null : Number(el.value)) : el.value;
-      });
-    });
-    $$('[data-c]', form).forEach((el) => {
-      el.addEventListener('change', () => { g[el.dataset.c] = el.checked; });
-    });
+    $$('[data-f]', form).forEach((el) => el.addEventListener('input', () => { g[el.dataset.f] = el.value; if (el.dataset.f === 'zhName' && el.value.trim()) g.name = el.value.trim(); }));
+    $$('[data-c]', form).forEach((el) => el.addEventListener('change', () => { g[el.dataset.c] = el.checked; }));
     $('#saveGameBtn').addEventListener('click', () => {
       g.bucket = normalizeBucket(g.bucket);
       g.updatedAt = new Date().toISOString();
       saveOverride(g.docId, g);
       const idx = state.games.findIndex((x) => x.docId === g.docId);
       if (idx >= 0) state.games[idx] = clone(g);
-      renderLocationOptions();
-      renderAll();
-      closePileModal();
-      showToast('已保存修改');
+      renderLocationOptions(); renderAll(); closePileModal(); showToast('已保存');
     });
     $('#deleteGameBtn').addEventListener('click', () => {
-      if (!confirm(`确定从书架移除「${displayTitle(g)}」？`)) return;
+      if (!confirm(`确定移除「${displayTitle(g)}」？`)) return;
       markDeleted(g.docId);
       state.games = state.games.filter((x) => x.docId !== g.docId);
-      closeTabletop();
-      renderAll();
-      showToast('已移除');
+      closeTabletop(); renderAll(); showToast('已移除');
     });
   } else {
     const btn = $('#enterEditFromModalBtn');
-    if (btn) {
-      btn.addEventListener('click', () => {
-        state.editMode = true;
-        renderAll();
-        openSleevesAndStorageModal(g);
-      });
-    }
+    if (btn) btn.addEventListener('click', () => { state.editMode = true; renderAll(); openSleevesModal(g); });
   }
 }
 
-/* =========================================================================
-   EVENTS & SHORTCUTS
-   ========================================================================= */
+/* ─── Events & Init ─── */
 function bindEvents() {
   initGlobalGestureHandlers();
-
-  $('#brandHomeLink').addEventListener('click', (e) => {
-    e.preventDefault();
-    if (state.activeView === 'detail') closeTabletop();
-    setActiveView('shelf');
-    renderPentagonRoom();
-  });
-
-  $$('.tab[data-view]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = btn.dataset.view;
-      if (state.activeView === 'detail' && extractGameTokenFromUrl()) {
-        history.pushState({}, '', '/');
-      }
-      closePileModal();
-      closeQuickInfo();
-      state.selectedId = null;
-      state.selectedDraft = null;
-      setActiveView(target);
-      renderAll();
-    });
-  });
-
+  $('#brandHomeLink').addEventListener('click', (e) => { e.preventDefault(); if (state.activeView === 'detail') closeTabletop(); setActiveView('shelf'); renderPentagonRoom(); });
+  $$('.tab[data-view]').forEach((btn) => btn.addEventListener('click', () => {
+    if (state.activeView === 'detail' && extractGameTokenFromUrl()) history.pushState({}, '', '/');
+    closeZoom(); closePileModal(); closeQuickInfo();
+    state.selectedId = null; state.selectedDraft = null;
+    setActiveView(btn.dataset.view); renderAll();
+  }));
   $('#prevWallBtn').addEventListener('click', () => rotatePentagon(-1));
   $('#nextWallBtn').addEventListener('click', () => rotatePentagon(1));
-
-  $('#searchInput').addEventListener('input', (e) => {
-    state.filters.q = e.target.value;
-    renderAll();
-  });
-
-  const filterMap = {
-    '#filterPlayers': 'players',
-    '#filterDiff': 'diff',
-    '#filterRank': 'rank',
-    '#filterLocation': 'location',
-    '#filterData': 'data',
-  };
-  for (const [sel, key] of Object.entries(filterMap)) {
-    $(sel).addEventListener('change', (e) => {
-      state.filters[key] = e.target.value;
-      renderAll();
-    });
-  }
-
-  $('#sortSelect').addEventListener('change', (e) => {
-    state.sortBy = e.target.value;
-    renderAll();
-  });
-
+  $('#searchInput').addEventListener('input', (e) => { state.filters.q = e.target.value; renderAll(); });
+  const fMap = { '#filterPlayers': 'players', '#filterDiff': 'diff', '#filterRank': 'rank', '#filterLocation': 'location', '#filterData': 'data' };
+  for (const [sel, key] of Object.entries(fMap)) $(sel).addEventListener('change', (e) => { state.filters[key] = e.target.value; renderAll(); });
+  $('#sortSelect').addEventListener('change', (e) => { state.sortBy = e.target.value; renderAll(); });
   $('#clearFiltersBtn').addEventListener('click', () => {
     state.filters = { q: '', players: '', diff: '', rank: '', location: '', data: '' };
-    $('#searchInput').value = '';
-    Object.keys(filterMap).forEach((s) => { $(s).value = ''; });
-    renderAll();
+    $('#searchInput').value = ''; Object.keys(fMap).forEach((s) => { $(s).value = ''; }); renderAll();
   });
-
-  $('#editModeBtn').addEventListener('click', () => {
-    state.editMode = !state.editMode;
-    renderAll();
-    showToast(state.editMode ? '已开启编辑模式（修改保存在本地浏览器）' : '已退出编辑模式');
-  });
-
+  $('#editModeBtn').addEventListener('click', () => { state.editMode = !state.editMode; renderAll(); showToast(state.editMode ? '已开启编辑模式' : '已退出编辑'); });
   $('#exportJsonBtn').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(state.games, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `gosoviet-tablegame-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `gosoviet-tablegame-${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(url);
   });
 
-  // Modal overlays backdrop & close buttons
   $('#quickInfoOverlay').addEventListener('click', (e) => { if (e.target.id === 'quickInfoOverlay') closeQuickInfo(); });
   $('#pileModalOverlay').addEventListener('click', (e) => { if (e.target.id === 'pileModalOverlay') closePileModal(); });
   $('#closePileModalBtn').addEventListener('click', closePileModal);
+  $('#cardZoomOverlay').addEventListener('click', (e) => { if (e.target.id === 'cardZoomOverlay') closeZoom(); });
+  $('#closeZoomBtn').addEventListener('click', closeZoom);
 
   $('#addGameBtn').addEventListener('click', () => { $('#addOverlay').hidden = false; });
   $('#closeAddBtn').addEventListener('click', () => { $('#addOverlay').hidden = true; });
   $('#cancelAddBtn').addEventListener('click', () => { $('#addOverlay').hidden = true; });
   $('#addOverlay').addEventListener('click', (e) => { if (e.target.id === 'addOverlay') $('#addOverlay').hidden = true; });
-
   $('#addForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -1708,53 +1489,64 @@ function bindEvents() {
     const bggId = Number(fd.get('bggId')) || null;
     const docId = bggId ? `bgg-${bggId}` : `custom-${Date.now()}`;
     const rec = {
-      docId,
-      bggId,
-      name,
-      zhName: name,
-      enName: String(fd.get('enName') || '').trim(),
-      year: Number(fd.get('year')) || null,
-      bucket: normalizeBucket(String(fd.get('bucket') || 'euro')),
-      difficulty: String(fd.get('difficulty') || 'medium'),
-      status: String(fd.get('status') || 'own'),
-      location: String(fd.get('location') || '').trim(),
-      notes: String(fd.get('notes') || '').trim(),
-      components: [],
-      gameplayIcons: [],
-      rulebooks: [],
+      docId, familyId: docId, familyName: name, boxRole: 'base', bggId, name, zhName: name,
+      enName: String(fd.get('enName') || '').trim(), year: Number(fd.get('year')) || null,
+      bucket: normalizeBucket(String(fd.get('bucket') || 'euro')), difficulty: 'medium', status: 'own',
+      location: String(fd.get('location') || '').trim(), notes: '', components: [], gameplayIcons: [], rulebooks: [],
       physical: { boxDimsMm: '', weightGrams: null, sleeveSpecs: [], storageNotes: '', componentSummary: '' },
       updatedAt: new Date().toISOString(),
     };
-    saveOverride(docId, rec);
-    state.games.unshift(rec);
-    e.target.reset();
-    $('#addOverlay').hidden = true;
-    renderLocationOptions();
-    renderAll();
-    openTabletop(docId);
-    showToast(`已入架「${name}」`);
+    saveOverride(docId, rec); state.games.unshift(rec); e.target.reset(); $('#addOverlay').hidden = true;
+    renderLocationOptions(); renderAll(); openTabletop(docId); showToast(`已入架「${name}」`);
   });
 
-  // Keyboard navigation: Esc closes modals/tabletop; Left/Right arrows rotate pentagon room
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-
     if (e.key === 'Escape') {
-      if (!$('#pileModalOverlay').hidden) closePileModal();
+      if (!$('#cardZoomOverlay').hidden) closeZoom();
+      else if (!$('#pileModalOverlay').hidden) closePileModal();
       else if (!$('#quickInfoOverlay').hidden) closeQuickInfo();
       else if (!$('#addOverlay').hidden) $('#addOverlay').hidden = true;
       else if (state.activeView === 'detail') closeTabletop();
       return;
     }
-
     if (!typing && state.activeView === 'shelf' && $('#quickInfoOverlay').hidden && $('#addOverlay').hidden) {
       if (e.key === 'ArrowLeft') { e.preventDefault(); rotatePentagon(-1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); rotatePentagon(1); }
     }
   });
-
   window.addEventListener('popstate', () => syncRouteFromUrl());
+}
+
+async function init() {
+  bindEvents();
+  try {
+    const [seedRes, metaRes, unboxRes] = await Promise.all([
+      fetch('/data/seed_games.json'),
+      fetch('/data/meta.json').catch(() => null),
+      fetch('/unbox/manifest.json').catch(() => null),
+    ]);
+    if (!seedRes.ok) throw new Error('无法加载桌游数据');
+    const seed = await seedRes.json();
+    if (metaRes && metaRes.ok) state.meta = await metaRes.json();
+    if (unboxRes && unboxRes.ok) {
+      const um = await unboxRes.json();
+      state.unboxGames = Array.isArray(um.games) ? um.games : [];
+      state.unboxByDrive = new Map(); state.unboxByBgg = new Map();
+      for (const item of state.unboxGames) {
+        if (item.drive_id) state.unboxByDrive.set(item.drive_id, item);
+        if (item.bgg_id) state.unboxByBgg.set(Number(item.bgg_id), item);
+      }
+    }
+    state.games = mergeLocalEdits(seed);
+    renderLocationOptions();
+    renderAll();
+    syncRouteFromUrl();
+  } catch (err) {
+    console.error(err);
+    $('#pentagonStage').innerHTML = `<div class="empty-state">加载失败：${esc(err.message)}</div>`;
+  }
 }
 
 init();

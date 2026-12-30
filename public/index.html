@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#14100c">
-  <meta name="description" content="GoSoviet 个人五边形桌游室 — 403 款桌游 3D 环绕书架、长按拖下开盒摆桌、规则书直达与全量牌表速查">
+  <meta name="description" content="GoSoviet 五边形桌游室 — 403 盒桌游按系列归类、基础与扩展分列、配件分行图鉴与全量单卡画廊">
   <title>GoSoviet 五边形桌游室</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/styles.css">
@@ -16,7 +16,7 @@
         <a class="brand" href="/" id="brandHomeLink">
           <span class="brand-mark" aria-hidden="true"></span>
           <span class="brand-text">GoSoviet 桌游室</span>
-          <span class="brand-count" id="brandCount">403 款</span>
+          <span class="brand-count" id="brandCount">403 盒</span>
         </a>
         <nav class="tabs" role="tablist" aria-label="主视图">
           <button class="tab active" data-view="shelf" role="tab" aria-selected="true">五边形书架</button>
@@ -26,31 +26,31 @@
       </div>
       <div class="topbar-actions">
         <button id="addGameBtn" class="btn btn-ghost btn-sm" type="button">＋ 新增</button>
-        <button id="editModeBtn" class="btn btn-ghost btn-sm" type="button" title="开启后可在桌面的收纳盒内直接修改存放位置、备注、牌套等">编辑模式</button>
-        <button id="exportJsonBtn" class="btn btn-ghost btn-sm" type="button" hidden>导出备份</button>
+        <button id="editModeBtn" class="btn btn-ghost btn-sm" type="button">编辑</button>
+        <button id="exportJsonBtn" class="btn btn-ghost btn-sm" type="button" hidden>导出</button>
       </div>
     </div>
 
     <div class="filterbar" id="filterBar">
       <div class="search-wrap">
-        <input id="searchInput" type="search" placeholder="搜游戏名、英文名、BGG ID、机制、配件、存放位置…" autocomplete="off">
+        <input id="searchInput" type="search" placeholder="搜游戏系列、基础/扩展名、英文名、BGG ID…" autocomplete="off">
       </div>
       <div class="filters">
         <select id="filterPlayers" aria-label="人数">
-          <option value="">全部人数</option>
+          <option value="">人数</option>
           <option value="2">2 人</option>
           <option value="3">3 人</option>
           <option value="4">4 人</option>
           <option value="5">5+ 人</option>
         </select>
         <select id="filterDiff" aria-label="难度">
-          <option value="">全部难度</option>
+          <option value="">难度</option>
           <option value="easy">简单</option>
           <option value="medium">中等</option>
           <option value="hard">困难</option>
         </select>
         <select id="filterRank" aria-label="BGG 排名">
-          <option value="">BGG 排名</option>
+          <option value="">排名</option>
           <option value="100内">Top 100</option>
           <option value="100-500">100–500</option>
           <option value="500-1000">500–1000</option>
@@ -58,30 +58,31 @@
           <option value="4000+">4000+</option>
         </select>
         <select id="filterLocation" aria-label="存放位置">
-          <option value="">全部位置</option>
+          <option value="">位置</option>
         </select>
         <select id="filterData" aria-label="内容筛选">
           <option value="">全部资料</option>
-          <option value="own">仅已拥有</option>
-          <option value="unbox">有 3D 实切开盒</option>
-          <option value="cards">含完整牌表</option>
-          <option value="bom">有配件清单</option>
+          <option value="visuals">有实拍切图</option>
+          <option value="multi">含扩展/多版本</option>
+          <option value="cards">含单卡牌表</option>
           <option value="rulebooks">有规则书 PDF</option>
+          <option value="own">仅已拥有</option>
         </select>
         <select id="sortSelect" aria-label="排序方式">
-          <option value="rank">按 BGG 排名</option>
-          <option value="rating">按 BGG 评分 ↓</option>
-          <option value="weight">按复杂度 ↓</option>
-          <option value="year">按出版年份 ↓</option>
-          <option value="name">按中文名称</option>
+          <option value="rank">BGG 排名</option>
+          <option value="visuals">实拍图优先</option>
+          <option value="rating">BGG 评分 ↓</option>
+          <option value="weight">复杂度 ↓</option>
+          <option value="year">年份 ↓</option>
+          <option value="name">名称</option>
         </select>
         <button id="clearFiltersBtn" class="btn btn-ghost btn-sm" type="button" hidden>重置</button>
       </div>
     </div>
   </header>
 
-  <main class="main-content" id="mainContent">
-    <!-- 1. 伪三维五边形环绕书架室 -->
+  <main class="main-content is-shelf-mode" id="mainContent">
+    <!-- Level 0: 伪三维五边形环绕书架室（每个槽位 = 一个游戏大类） -->
     <section id="view-shelf" class="view active">
       <div class="pentagon-hud">
         <div class="pentagon-hud-left">
@@ -89,7 +90,7 @@
           <div id="shelfBucketBar" class="bucket-bar" role="tablist" aria-label="五个书架分类"></div>
         </div>
         <div class="pentagon-hud-right">
-          <span class="gesture-hint">左右滑动 / ← → 切架 · 上下滚轮翻架 · 短按看简卡 · 长按拖下摆桌</span>
+          <span class="gesture-hint">左右切架 · 上下翻架 · 短按快览 · 长按拖下摆桌</span>
           <span id="shelfSummaryText" class="shelf-summary"></span>
         </div>
       </div>
@@ -114,19 +115,19 @@
       </div>
     </section>
 
-    <!-- 2. 紧凑列表总表视图 -->
+    <!-- 紧凑总表视图 -->
     <section id="view-collection" class="view">
       <div id="collectionStats" class="stat-chips"></div>
       <div id="collectionList" class="collection-list"></div>
     </section>
 
-    <!-- 3. 桌面视角：开盒分堆铺展 (/game/<id>) -->
+    <!-- Level 1 + Level 2: 游戏大类 -> 基础/扩展分列 -> 配件分行图鉴 (/game/<id>) -->
     <section id="view-detail" class="view">
       <div id="detailPage" class="tabletop-page"></div>
     </section>
   </main>
 
-  <!-- 长按拖下架子时的 3D 漂浮盒体 & 底部桌面投放区 -->
+  <!-- 长按拖下架子时的 3D 浮空盒体 & 底部桌面投放区 -->
   <div id="dragGhost" class="drag-ghost" hidden aria-hidden="true"></div>
   <div id="tableDropZone" class="table-drop-zone" hidden>
     <div class="drop-zone-inner">
@@ -134,26 +135,26 @@
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5"/><rect x="3" y="18" width="18" height="3" rx="1.5"/></svg>
       </div>
       <div class="drop-zone-text">
-        <strong id="dropZoneTitle">拖放到桌面 · 开盒铺展配件</strong>
-        <span id="dropZoneSub">松开即可切换到桌面视角，查看规则书、卡牌牌表与各类配件</span>
+        <strong id="dropZoneTitle">拖放到桌面 · 展开基础/扩展与全部配件</strong>
+        <span id="dropZoneSub">松开即可查看每盒配件大图与全部单卡</span>
       </div>
     </div>
   </div>
 
-  <!-- 短按游戏盒：基本信息快览卡 -->
+  <!-- 短按游戏盒：精简图览卡 -->
   <div id="quickInfoOverlay" class="modal-overlay" hidden>
     <div class="modal-sheet modal-sheet-quick" role="dialog" aria-modal="true" aria-labelledby="quickInfoTitle">
       <div id="quickInfoContent"></div>
     </div>
   </div>
 
-  <!-- 桌面配件/规则书/牌表/图标详情弹窗 -->
+  <!-- Level 3: 单项配件深挖图鉴弹窗（每张牌 / 每块板 / 每枚 Token） -->
   <div id="pileModalOverlay" class="modal-overlay" hidden>
-    <div class="modal-sheet modal-sheet-wide" role="dialog" aria-modal="true" aria-labelledby="pileModalTitle">
+    <div class="modal-sheet modal-sheet-gallery" role="dialog" aria-modal="true" aria-labelledby="pileModalTitle">
       <div class="modal-header">
         <div>
           <div class="modal-kicker" id="pileModalKicker"></div>
-          <h2 id="pileModalTitle">配件详情</h2>
+          <h2 id="pileModalTitle">配件图鉴</h2>
         </div>
         <button id="closePileModalBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)" title="关闭 (Esc)">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
@@ -163,34 +164,31 @@
     </div>
   </div>
 
+  <!-- 单卡 / 单配件大图灯箱（点击任意单张卡牌/Token/版图放大） -->
+  <div id="cardZoomOverlay" class="modal-overlay modal-overlay-top" hidden>
+    <div class="zoom-card-dialog" role="dialog" aria-modal="true">
+      <button id="closeZoomBtn" class="icon-btn zoom-close-btn" type="button" aria-label="关闭 (Esc)">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+      <div id="cardZoomBody"></div>
+    </div>
+  </div>
+
   <!-- 新增桌游弹窗 -->
   <div id="addOverlay" class="modal-overlay" hidden>
     <div class="modal-sheet modal-sheet-sm" role="dialog" aria-modal="true" aria-labelledby="addTitle">
       <div class="modal-header">
         <h2 id="addTitle">新增桌游入架</h2>
-        <button id="closeAddBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)" title="关闭 (Esc)">
+        <button id="closeAddBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <form id="addForm" class="modal-body form-grid">
-        <label class="field span-2">
-          <span>中文名 *</span>
-          <input name="name" required placeholder="例如：勃艮第城堡">
-        </label>
-        <label class="field span-2">
-          <span>英文原名</span>
-          <input name="enName" placeholder="例如：The Castles of Burgundy">
-        </label>
-        <label class="field">
-          <span>BGG ID（可选）</span>
-          <input name="bggId" type="number" min="0" placeholder="84876">
-        </label>
-        <label class="field">
-          <span>出版年份</span>
-          <input name="year" type="number" min="1900" max="2035" placeholder="2011">
-        </label>
-        <label class="field">
-          <span>放入哪一面书架</span>
+        <label class="field span-2"><span>中文名 *</span><input name="name" required placeholder="例如：勃艮第城堡"></label>
+        <label class="field span-2"><span>英文原名</span><input name="enName" placeholder="例如：The Castles of Burgundy"></label>
+        <label class="field"><span>BGG ID</span><input name="bggId" type="number" min="0" placeholder="84876"></label>
+        <label class="field"><span>出版年份</span><input name="year" type="number" min="1900" max="2035" placeholder="2011"></label>
+        <label class="field"><span>分类书架</span>
           <select name="bucket">
             <option value="euro">德式策略</option>
             <option value="ameri">美式主题</option>
@@ -199,32 +197,10 @@
             <option value="family">家庭轻策</option>
           </select>
         </label>
-        <label class="field">
-          <span>上手难度</span>
-          <select name="difficulty">
-            <option value="easy">简单</option>
-            <option value="medium" selected>中等</option>
-            <option value="hard">困难</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>收藏状态</span>
-          <select name="status">
-            <option value="own" selected>已拥有</option>
-            <option value="want">想玩/想买</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>存放位置</span>
-          <input name="location" placeholder="客厅 / 卧室">
-        </label>
-        <label class="field span-2">
-          <span>备注</span>
-          <textarea name="notes" rows="2" placeholder="版本、扩充、牌套备注…"></textarea>
-        </label>
+        <label class="field"><span>存放位置</span><input name="location" placeholder="客厅 / 卧室"></label>
         <div class="span-2 form-actions">
           <button type="button" id="cancelAddBtn" class="btn btn-ghost">取消</button>
-          <button type="submit" class="btn btn-primary">入架并摆到桌面</button>
+          <button type="submit" class="btn btn-primary">入架</button>
         </div>
       </form>
     </div>
