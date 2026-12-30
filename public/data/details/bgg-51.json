@@ -1,0 +1,1 @@
+{"docId":"bgg-51","cardTableRows":[{"id":"CHIP-COLOR","name":"4 色几何目标芯片（红/黄/绿/蓝 × 4 符号）","qty":"16","deck":"目标芯片池","effect":"对应颜色的机器人必须精准停在该目标格（而非路过）"},{"id":"CHIP-VORTEX","name":"彩虹涡流目标芯片（Wild Vortex）","qty":"1","deck":"目标芯片池","effect":"任意颜色的机器人停在该格即算完成解谜"}]}

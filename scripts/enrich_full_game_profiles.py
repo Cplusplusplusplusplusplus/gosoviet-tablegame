@@ -110,6 +110,16 @@ def parse_ledger_file(path: Path) -> Optional[Dict[str, Any]]:
                 "meaning": str(ic.get("meaning") or "").strip()[:220],
                 "ruleRef": str(ic.get("rule_ref") or "").strip()[:120],
             })
+        rows = []
+        for r in raw.get("card_table_rows") or []:
+            if isinstance(r, dict):
+                rows.append({
+                    "id": str(r.get("id") or "").strip(),
+                    "name": str(r.get("name") or "").strip(),
+                    "qty": str(r.get("qty") or "").strip(),
+                    "deck": str(r.get("deck") or "").strip(),
+                    "effect": str(r.get("effect") or "").strip()[:260],
+                })
         return {
             "name_zh": str(g.get("name_zh") or ""),
             "name_en": str(g.get("name_en") or ""),
@@ -120,6 +130,7 @@ def parse_ledger_file(path: Path) -> Optional[Dict[str, Any]]:
             "bom": bom,
             "sleeves": sleeves,
             "icons": icons,
+            "card_table_rows": rows,
         }
 
     src = raw.get("cfg") if isinstance(raw.get("cfg"), dict) else raw
@@ -164,6 +175,16 @@ def parse_ledger_file(path: Path) -> Optional[Dict[str, Any]]:
             "meaning": meaning[:220],
             "ruleRef": str(ic.get("rule_ref") or ic.get("rule_anchor") or "").strip()[:120],
         })
+    rows = []
+    for r in src.get("card_table_rows") or []:
+        if isinstance(r, dict):
+            rows.append({
+                "id": str(r.get("id") or "").strip(),
+                "name": str(r.get("name") or "").strip(),
+                "qty": str(r.get("qty") or "").strip(),
+                "deck": str(r.get("deck") or "").strip(),
+                "effect": str(r.get("effect") or "").strip()[:260],
+            })
     return {
         "name_zh": str(src.get("title_zh") or src.get("game_cn") or src.get("name_zh") or ""),
         "name_en": str(src.get("title_en") or src.get("game_en") or src.get("name_en") or ""),
@@ -174,6 +195,7 @@ def parse_ledger_file(path: Path) -> Optional[Dict[str, Any]]:
         "bom": bom,
         "sleeves": sleeves,
         "icons": icons,
+        "card_table_rows": rows,
     }
 
 
@@ -269,6 +291,9 @@ def main() -> None:
     stats_sleeves = 0
     stats_bgg_rich = 0
     stats_howto = 0
+    stats_card_tables = 0
+    details_dir = SITE_ROOT / "public" / "data" / "details"
+    details_dir.mkdir(parents=True, exist_ok=True)
 
     for g in games:
         bid = int(g.get("bggId") or 0)
@@ -358,6 +383,14 @@ def main() -> None:
             if led["icons"]:
                 g["gameplayIcons"] = led["icons"][:16]
                 stats_icons += 1
+            if led.get("card_table_rows"):
+                rows = led["card_table_rows"]
+                g["cardTableCount"] = len(rows)
+                (details_dir / f"{g['docId']}.json").write_text(
+                    json.dumps({"docId": g["docId"], "cardTableRows": rows}, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+                stats_card_tables += 1
             if led["players"] and not g.get("playerRange"):
                 g["playerRange"] = led["players"]
 
@@ -383,6 +416,7 @@ def main() -> None:
         f"  Gameplay icons : {stats_icons}/{len(games)}\n"
         f"  Sleeve specs   : {stats_sleeves}/{len(games)}\n"
         f"  BGG rich stats : {stats_bgg_rich}/{len(games)}\n"
+        f"  Card tables    : {stats_card_tables}/{len(games)} (saved to public/data/details/)\n"
         f"  How-to-play    : {stats_howto}/{len(games)}"
     )
 

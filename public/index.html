@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#16120e">
-  <meta name="description" content="GoSoviet 个人桌游架 — 403 款桌游收藏、盒内配件清单、玩法机制与 BGG/集石全维数据">
-  <title>GoSoviet 桌游架</title>
+  <meta name="theme-color" content="#14100c">
+  <meta name="description" content="GoSoviet 个人五边形桌游室 — 403 款桌游 3D 环绕书架、长按拖下开盒摆桌、规则书直达与全量牌表速查">
+  <title>GoSoviet 五边形桌游室</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -15,18 +15,18 @@
       <div class="brand-and-tabs">
         <a class="brand" href="/" id="brandHomeLink">
           <span class="brand-mark" aria-hidden="true"></span>
-          <span class="brand-text">GoSoviet 桌游架</span>
-          <span class="brand-count" id="brandCount">403</span>
+          <span class="brand-text">GoSoviet 桌游室</span>
+          <span class="brand-count" id="brandCount">403 款</span>
         </a>
         <nav class="tabs" role="tablist" aria-label="主视图">
-          <button class="tab active" data-view="shelf" role="tab" aria-selected="true">桌游架</button>
+          <button class="tab active" data-view="shelf" role="tab" aria-selected="true">五边形书架</button>
           <button class="tab" data-view="collection" role="tab" aria-selected="false">全部总表</button>
-          <a class="tab tab-unbox" href="/unbox/">开盒展厅</a>
+          <a class="tab tab-unbox" href="/unbox/">3D 开盒展厅</a>
         </nav>
       </div>
       <div class="topbar-actions">
         <button id="addGameBtn" class="btn btn-ghost btn-sm" type="button">＋ 新增</button>
-        <button id="editModeBtn" class="btn btn-ghost btn-sm" type="button" title="开启后可在详情页直接修改存放位置、备注、牌套等">编辑模式</button>
+        <button id="editModeBtn" class="btn btn-ghost btn-sm" type="button" title="开启后可在桌面的收纳盒内直接修改存放位置、备注、牌套等">编辑模式</button>
         <button id="exportJsonBtn" class="btn btn-ghost btn-sm" type="button" hidden>导出备份</button>
       </div>
     </div>
@@ -63,10 +63,10 @@
         <select id="filterData" aria-label="内容筛选">
           <option value="">全部资料</option>
           <option value="own">仅已拥有</option>
-          <option value="unbox">有 3D 开盒图鉴</option>
-          <option value="bom">有配件与玩法详解</option>
+          <option value="unbox">有 3D 实切开盒</option>
+          <option value="cards">含完整牌表</option>
+          <option value="bom">有配件清单</option>
           <option value="rulebooks">有规则书 PDF</option>
-          <option value="tts">有 TTS 素材</option>
         </select>
         <select id="sortSelect" aria-label="排序方式">
           <option value="rank">按 BGG 排名</option>
@@ -80,14 +80,38 @@
     </div>
   </header>
 
-  <main class="main-content">
-    <!-- 1. 紧凑木质桌游架主视图 -->
+  <main class="main-content" id="mainContent">
+    <!-- 1. 伪三维五边形环绕书架室 -->
     <section id="view-shelf" class="view active">
-      <div class="shelf-controls">
-        <div id="shelfBucketBar" class="bucket-bar" aria-label="按类别切架"></div>
-        <div id="shelfSummaryText" class="shelf-summary"></div>
+      <div class="pentagon-hud">
+        <div class="pentagon-hud-left">
+          <div id="pentagonCompass" class="pentagon-compass" aria-label="五边形书架方位图"></div>
+          <div id="shelfBucketBar" class="bucket-bar" role="tablist" aria-label="五个书架分类"></div>
+        </div>
+        <div class="pentagon-hud-right">
+          <span class="gesture-hint">左右滑动 / ← → 切架 · 上下滚轮翻架 · 短按看简卡 · 长按拖下摆桌</span>
+          <span id="shelfSummaryText" class="shelf-summary"></span>
+        </div>
       </div>
-      <div id="shelfWall" class="shelf-wall"></div>
+
+      <div class="pentagon-room" id="pentagonRoom">
+        <div class="room-ceiling-glow" aria-hidden="true"></div>
+        <div class="room-floor-glow" aria-hidden="true"></div>
+
+        <button id="prevWallBtn" class="wall-nav-btn wall-nav-prev" type="button" aria-label="向左转到上一个书架">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
+          <span class="wall-nav-label" id="prevWallLabel">家庭</span>
+        </button>
+
+        <div class="pentagon-viewport" id="pentagonViewport">
+          <div class="pentagon-stage" id="pentagonStage"></div>
+        </div>
+
+        <button id="nextWallBtn" class="wall-nav-btn wall-nav-next" type="button" aria-label="向右转到下一个书架">
+          <span class="wall-nav-label" id="nextWallLabel">美式</span>
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4.5L13 10l-5.5 5.5"/></svg>
+        </button>
+      </div>
     </section>
 
     <!-- 2. 紧凑列表总表视图 -->
@@ -96,11 +120,48 @@
       <div id="collectionList" class="collection-list"></div>
     </section>
 
-    <!-- 3. 独立全面桌游详情页 (/game/<id>) -->
+    <!-- 3. 桌面视角：开盒分堆铺展 (/game/<id>) -->
     <section id="view-detail" class="view">
-      <div id="detailPage" class="detail-page"></div>
+      <div id="detailPage" class="tabletop-page"></div>
     </section>
   </main>
+
+  <!-- 长按拖下架子时的 3D 漂浮盒体 & 底部桌面投放区 -->
+  <div id="dragGhost" class="drag-ghost" hidden aria-hidden="true"></div>
+  <div id="tableDropZone" class="table-drop-zone" hidden>
+    <div class="drop-zone-inner">
+      <div class="drop-zone-icon" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5"/><rect x="3" y="18" width="18" height="3" rx="1.5"/></svg>
+      </div>
+      <div class="drop-zone-text">
+        <strong id="dropZoneTitle">拖放到桌面 · 开盒铺展配件</strong>
+        <span id="dropZoneSub">松开即可切换到桌面视角，查看规则书、卡牌牌表与各类配件</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 短按游戏盒：基本信息快览卡 -->
+  <div id="quickInfoOverlay" class="modal-overlay" hidden>
+    <div class="modal-sheet modal-sheet-quick" role="dialog" aria-modal="true" aria-labelledby="quickInfoTitle">
+      <div id="quickInfoContent"></div>
+    </div>
+  </div>
+
+  <!-- 桌面配件/规则书/牌表/图标详情弹窗 -->
+  <div id="pileModalOverlay" class="modal-overlay" hidden>
+    <div class="modal-sheet modal-sheet-wide" role="dialog" aria-modal="true" aria-labelledby="pileModalTitle">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker" id="pileModalKicker"></div>
+          <h2 id="pileModalTitle">配件详情</h2>
+        </div>
+        <button id="closePileModalBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)" title="关闭 (Esc)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div id="pileModalBody" class="modal-body"></div>
+    </div>
+  </div>
 
   <!-- 新增桌游弹窗 -->
   <div id="addOverlay" class="modal-overlay" hidden>
@@ -129,13 +190,13 @@
           <input name="year" type="number" min="1900" max="2035" placeholder="2011">
         </label>
         <label class="field">
-          <span>分类架</span>
+          <span>放入哪一面书架</span>
           <select name="bucket">
-            <option value="euro">德式</option>
-            <option value="ameri">美式</option>
-            <option value="party">聚会</option>
-            <option value="wargame">战棋</option>
-            <option value="family">家庭</option>
+            <option value="euro">德式策略</option>
+            <option value="ameri">美式主题</option>
+            <option value="party">聚会欢乐</option>
+            <option value="wargame">战棋推演</option>
+            <option value="family">家庭轻策</option>
           </select>
         </label>
         <label class="field">
@@ -163,7 +224,7 @@
         </label>
         <div class="span-2 form-actions">
           <button type="button" id="cancelAddBtn" class="btn btn-ghost">取消</button>
-          <button type="submit" class="btn btn-primary">入架并打开详情</button>
+          <button type="submit" class="btn btn-primary">入架并摆到桌面</button>
         </div>
       </form>
     </div>
