@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-30T01:56:29Z",
+  "generatedAt": "2026-12-30T02:57:43Z",
   "totalGames": 403,
   "ownedGames": 386,
   "coversExported": 403,
@@ -11,7 +11,7 @@
   "gamesWithRulebooks": 156,
   "rulebooksTotal": 298,
   "models3dTotal": 1,
-  "seedSizeKB": 847.6,
+  "seedSizeKB": 1764.9,
   "locations": [
     "卧室",
     "客厅",

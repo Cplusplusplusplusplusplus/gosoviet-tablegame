@@ -1,62 +1,35 @@
 'use strict';
 
 const BUCKETS = [
-  { id: 'euro', label: '德式', color: 'var(--c-euro)', bg: 'var(--c-euro-bg)' },
-  { id: 'ameri', label: '美式', color: 'var(--c-ameri)', bg: 'var(--c-ameri-bg)' },
-  { id: 'party', label: '聚会', color: 'var(--c-party)', bg: 'var(--c-party-bg)' },
-  { id: 'wargame', label: '战棋', color: 'var(--c-wargame)', bg: 'var(--c-wargame-bg)' },
-  { id: 'family', label: '家庭', color: 'var(--c-family)', bg: 'var(--c-family-bg)' },
-  { id: 'other', label: '未分类', color: 'var(--c-other)', bg: 'var(--c-other-bg)' },
+  { id: 'euro', label: '德式策略', short: '德式', color: 'var(--c-euro)' },
+  { id: 'ameri', label: '美式主题', short: '美式', color: 'var(--c-ameri)' },
+  { id: 'party', label: '聚会欢乐', short: '聚会', color: 'var(--c-party)' },
+  { id: 'wargame', label: '战棋推演', short: '战棋', color: 'var(--c-wargame)' },
+  { id: 'family', label: '家庭轻策', short: '家庭', color: 'var(--c-family)' },
+  { id: 'other', label: '其他', short: '其他', color: 'var(--c-other)' },
 ];
 
 const DIFF_LABELS = { easy: '简单', medium: '中等', hard: '困难' };
-const STATUS_LABELS = { own: '已拥有', want: '想玩/想买', '': '未标记' };
-const PRINT_STATUS_LABELS = { unprinted: '未打印', printing: '打印中', printed: '已打印', skipped: '跳过' };
-
-const LOCAL_OVERRIDE_KEY = 'gosoviet_preview_overrides_v1';
-const LOCAL_DELETED_KEY = 'gosoviet_preview_deleted_v1';
-const LOCAL_ADMIN_KEY = 'gosoviet_preview_admin_v1';
-const SHELF_INITIAL_LIMIT = 24;
-const TRANSPARENT_PX = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-const CLOSE_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
-const META_FIRESTORE_KEYS = [
-  'schemaVersion', 'generatedAt', 'totalGames', 'ownedGames',
-  'coversExported', 'coversMissing', 'coversTotalMB', 'driveMatched',
-  'ttsMatched', 'gamesWithRulebooks', 'rulebooksTotal', 'models3dTotal',
-  'seedSizeKB', 'locations',
-];
-
-function sanitizeMetaForFirestore(meta) {
-  if (!meta || typeof meta !== 'object') return null;
-  const out = {};
-  for (const k of META_FIRESTORE_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(meta, k)) out[k] = meta[k];
-  }
-  return out;
-}
+const STATUS_LABELS = { own: '已拥有', want: '想玩/想买', '': '收藏中' };
+const LOCAL_OVERRIDE_KEY = 'gosoviet_personal_overrides_v2';
+const LOCAL_DELETED_KEY = 'gosoviet_personal_deleted_v2';
+const BAY_INITIAL_LIMIT = 48;
 
 const state = {
-  mode: 'preview', // 'firestore' | 'preview'
-  adminEmail: 'legalhighgakki@gmail.com',
-  firebaseConfig: null,
-  fb: null, // { auth, db, authMod, fsMod }
-  user: null,
-  previewAdmin: false,
-  firestoreEmpty: false,
   games: [],
   meta: null,
   unboxGames: [],
   unboxByDrive: new Map(),
   unboxByBgg: new Map(),
-  activeView: 'shelf',
-  activeMobileBucket: 'all',
-  physicalFilter: 'all',
-  expandedBuckets: new Set(),
+  activeView: 'shelf', // 'shelf' | 'collection' | 'detail'
+  prevListView: 'shelf',
+  activeBucket: 'all',
+  expandedBays: new Set(),
+  editMode: false,
   filters: { q: '', players: '', diff: '', rank: '', location: '', data: '' },
   sortBy: 'rank',
   selectedId: null,
   selectedDraft: null,
-  selectedSubtab: 'overview',
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -71,52 +44,12 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
-function isAdmin() {
-  if (state.mode === 'firestore') {
-    return !!(state.user && state.user.email && state.user.email.toLowerCase() === state.adminEmail);
-  }
-  return state.previewAdmin;
-}
-
 function showToast(msg, ms = 2400) {
   const el = $('#toast');
   el.textContent = msg;
   el.hidden = false;
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => { el.hidden = true; }, ms);
-}
-
-function hasPhysicalSpecs(g) {
-  const p = g.physical || {};
-  return Boolean(
-    (p.boxDimsMm && p.boxDimsMm.trim()) ||
-    p.weightGrams ||
-    (Array.isArray(p.sleeveSpecs) && p.sleeveSpecs.length > 0) ||
-    (Array.isArray(g.components) && g.components.length > 0) ||
-    (p.componentSummary && p.componentSummary.trim())
-  );
-}
-
-function displayTitle(g) {
-  if (g.zhName && g.zhName.trim()) return g.zhName.trim();
-  return g.name || g.docId;
-}
-
-function displaySubtitle(g) {
-  const main = displayTitle(g);
-  const alt = (g.enName && g.enName !== main) ? g.enName : (g.name && g.name !== main ? g.name : '');
-  const bits = [];
-  if (alt) bits.push(alt);
-  if (g.year) bits.push(String(g.year));
-  if (g.bggId) bits.push(`BGG #${g.bggId}`);
-  return bits.join(' · ');
-}
-
-function formatBytes(bytes) {
-  const b = Number(bytes || 0);
-  if (!b) return '';
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
-  return `${(b / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function normalizeBucket(id) {
@@ -129,12 +62,40 @@ function bucketMeta(id) {
   return BUCKETS.find((b) => b.id === norm) || BUCKETS[BUCKETS.length - 1];
 }
 
+function displayTitle(g) {
+  if (g.zhName && g.zhName.trim()) return g.zhName.trim();
+  return g.name || g.docId;
+}
+
+function displayEn(g) {
+  const zh = displayTitle(g);
+  if (g.enName && g.enName.trim() && g.enName.trim() !== zh) return g.enName.trim();
+  if (g.name && g.name.trim() && g.name.trim() !== zh) return g.name.trim();
+  return '';
+}
+
+function formatBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (!b) return '';
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${(b / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatInt(n) {
+  const x = Number(n || 0);
+  if (!x) return '—';
+  return x.toLocaleString('en-US');
+}
+
 function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
 function findUnboxEntry(g) {
   if (!g) return null;
+  if (g.gdriveFolderId && state.unboxByDrive.has(g.gdriveFolderId)) {
+    return state.unboxByDrive.get(g.gdriveFolderId);
+  }
   if (g.gdriveFolderUrl) {
     const m = String(g.gdriveFolderUrl).match(/\/folders\/([^/?#]+)/);
     if (m && state.unboxByDrive.has(m[1])) return state.unboxByDrive.get(m[1]);
@@ -144,70 +105,81 @@ function findUnboxEntry(g) {
   return null;
 }
 
-function renderUnboxCallout(g) {
-  const u = findUnboxEntry(g);
-  if (!u) return '';
-  return `
-    <div class="unbox-callout">
-      <div>
-        <strong>3D 开盒摆桌物理图鉴已上线</strong>
-        <span>含 ${u.bom_count} 类规则书配件 · ${u.cards_count} 张卡 · ${u.boards_count} 块实寸版图 · ${u.tokens_count} 枚实物指示物（支持单卡 3D 翻转）</span>
-      </div>
-      <a class="btn btn-primary btn-sm" href="${esc(u.url)}">打开 3D 开盒图鉴 →</a>
-    </div>`;
+/* ─── Personal Browser Storage (Zero-Login Edits) ─── */
+function loadOverrides() {
+  try { return JSON.parse(localStorage.getItem(LOCAL_OVERRIDE_KEY) || '{}'); } catch { return {}; }
 }
-
-/* ─── Local Preview Storage Helpers ─── */
-function loadPreviewOverrides() {
-  try {
-    return JSON.parse(localStorage.getItem(LOCAL_OVERRIDE_KEY) || '{}');
-  } catch { return {}; }
-}
-function savePreviewOverride(docId, gameObj) {
-  const map = loadPreviewOverrides();
+function saveOverride(docId, gameObj) {
+  const map = loadOverrides();
   map[docId] = gameObj;
   localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(map));
 }
-function loadPreviewDeleted() {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(LOCAL_DELETED_KEY) || '[]'));
-  } catch { return new Set(); }
+function loadDeleted() {
+  try { return new Set(JSON.parse(localStorage.getItem(LOCAL_DELETED_KEY) || '[]')); } catch { return new Set(); }
 }
-function addPreviewDeleted(docId) {
-  const set = loadPreviewDeleted();
+function markDeleted(docId) {
+  const set = loadDeleted();
   set.add(docId);
   localStorage.setItem(LOCAL_DELETED_KEY, JSON.stringify(Array.from(set)));
-  const map = loadPreviewOverrides();
+  const map = loadOverrides();
   delete map[docId];
   localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(map));
 }
 
-function applyPreviewLocalChanges(seedGames) {
-  const overrides = loadPreviewOverrides();
-  const deleted = loadPreviewDeleted();
+function mergeLocalEdits(seedGames) {
+  const overrides = loadOverrides();
+  const deleted = loadDeleted();
   const byId = new Map();
   for (const g of seedGames) {
-    if (!deleted.has(g.docId)) byId.set(g.docId, g);
+    if (!deleted.has(g.docId)) {
+      byId.set(g.docId, { ...g, bucket: normalizeBucket(g.bucket) });
+    }
   }
-  for (const [id, g] of Object.entries(overrides)) {
-    if (!deleted.has(id)) byId.set(id, g);
+  for (const [id, ov] of Object.entries(overrides)) {
+    if (!deleted.has(id)) {
+      const base = byId.get(id) || {};
+      byId.set(id, { ...base, ...ov, bucket: normalizeBucket(ov.bucket || base.bucket) });
+    }
   }
   return Array.from(byId.values());
 }
 
-/* ─── Init & Firebase Boot ─── */
+/* ─── Deep Link Routing (/game/<id> or ?game=<id>) ─── */
+function getGameLinkSlug(g) {
+  if (!g) return '';
+  return g.bggId ? String(g.bggId) : String(g.docId || '');
+}
+function getGameShareUrl(g) {
+  return `${window.location.origin}/game/${encodeURIComponent(getGameLinkSlug(g))}`;
+}
+function extractGameTokenFromUrl() {
+  const m = window.location.pathname.match(/^\/game\/([^/]+)\/?$/);
+  if (m && m[1]) return decodeURIComponent(m[1]).trim();
+  const q = new URLSearchParams(window.location.search).get('game');
+  return q ? q.trim() : '';
+}
+function findGameByToken(token) {
+  if (!token) return null;
+  const low = token.toLowerCase();
+  return (
+    state.games.find((g) => String(g.bggId || '') === token) ||
+    state.games.find((g) => String(g.docId || '').toLowerCase() === low) ||
+    state.games.find((g) => String(g.docId || '').toLowerCase() === `bgg-${low}`) ||
+    null
+  );
+}
+
+/* ─── Init (Immediate Full Library Load — No Login Required) ─── */
 async function init() {
   bindEvents();
   try {
-    const [cfgRes, metaRes, unboxRes] = await Promise.all([
-      fetch('/api/config', { cache: 'no-store' }),
+    const [seedRes, metaRes, unboxRes] = await Promise.all([
+      fetch('/data/seed_games.json'),
       fetch('/data/meta.json').catch(() => null),
       fetch('/unbox/manifest.json').catch(() => null),
     ]);
-    const cfg = await cfgRes.json();
-    state.adminEmail = (cfg.adminEmail || state.adminEmail).toLowerCase();
-    state.firebaseConfig = cfg.firebaseConfig || null;
-    state.mode = cfg.mode === 'firestore' && state.firebaseConfig ? 'firestore' : 'preview';
+    if (!seedRes.ok) throw new Error('无法加载桌游数据');
+    const seed = await seedRes.json();
     if (metaRes && metaRes.ok) state.meta = await metaRes.json();
     if (unboxRes && unboxRes.ok) {
       const um = await unboxRes.json();
@@ -219,176 +191,13 @@ async function init() {
         if (item.bgg_id) state.unboxByBgg.set(Number(item.bgg_id), item);
       }
     }
-  } catch (err) {
-    console.warn('config load failed, falling back to preview mode:', err);
-    state.mode = 'preview';
-  }
-
-  if (state.mode === 'firestore') {
-    await initFirebase();
-  } else {
-    state.previewAdmin = localStorage.getItem(LOCAL_ADMIN_KEY) === '1';
-    const seed = await fetchSeedGames();
-    state.games = applyPreviewLocalChanges(seed);
+    state.games = mergeLocalEdits(seed);
+    renderLocationOptions();
     renderAll();
-    openGameFromUrl();
-  }
-}
-
-async function fetchSeedGames() {
-  const res = await fetch('/data/seed_games.json');
-  if (!res.ok) throw new Error('无法加载种子数据');
-  return res.json();
-}
-
-async function initFirebase() {
-  try {
-    const ver = '10.14.1';
-    const [appMod, authMod, fsMod] = await Promise.all([
-      import(`https://www.gstatic.com/firebasejs/${ver}/firebase-app.js`),
-      import(`https://www.gstatic.com/firebasejs/${ver}/firebase-auth.js`),
-      import(`https://www.gstatic.com/firebasejs/${ver}/firebase-firestore.js`),
-    ]);
-    const app = appMod.initializeApp(state.firebaseConfig);
-    const auth = authMod.getAuth(app);
-    const db = state.firebaseConfig.firestoreDatabaseId
-      ? fsMod.getFirestore(app, state.firebaseConfig.firestoreDatabaseId)
-      : fsMod.getFirestore(app);
-    state.fb = { auth, db, authMod, fsMod };
-
-    authMod.onAuthStateChanged(auth, async (user) => {
-      state.user = user || null;
-      await loadFirestoreGames();
-      renderAll();
-      openGameFromUrl();
-    });
+    syncRouteFromUrl();
   } catch (err) {
-    console.error('Firebase init failed:', err);
-    showToast('Firebase 初始化失败，已临时切换只读种子数据');
-    state.mode = 'preview';
-    state.games = await fetchSeedGames();
-    renderAll();
-  }
-}
-
-async function loadFirestoreGames() {
-  const { db, fsMod } = state.fb;
-  try {
-    const colRef = fsMod.collection(db, 'games');
-    const snap = await fsMod.getDocs(
-      isAdmin() ? colRef : fsMod.query(colRef, fsMod.where('private', '==', false))
-    );
-    if (snap.empty) {
-      state.firestoreEmpty = true;
-      state.games = await fetchSeedGames();
-    } else {
-      state.firestoreEmpty = false;
-      state.games = snap.docs.map((d) => {
-        const data = d.data();
-        return { ...data, bucket: normalizeBucket(data.bucket), docId: d.id };
-      });
-    }
-  } catch (err) {
-    console.error('Firestore read failed:', err);
-    showToast(`读取云端数据失败：${err.message}`);
-    state.games = await fetchSeedGames();
-  }
-}
-
-async function seedAllToFirestore() {
-  if (!state.fb || !isAdmin()) return;
-  const btn = $('#seedFirestoreBtn');
-  if (btn) { btn.disabled = true; btn.textContent = '正在导入…'; }
-  try {
-    const seed = await fetchSeedGames();
-    const { db, fsMod } = state.fb;
-    const chunkSize = 350;
-    for (let i = 0; i < seed.length; i += chunkSize) {
-      const batch = fsMod.writeBatch(db);
-      const chunk = seed.slice(i, i + chunkSize);
-      for (const g of chunk) {
-        const ref = fsMod.doc(db, 'games', g.docId);
-        batch.set(ref, { ...g, private: Boolean(g.private) });
-      }
-      await batch.commit();
-      if (btn) btn.textContent = `导入中 ${Math.min(i + chunkSize, seed.length)}/${seed.length}…`;
-    }
-    const cleanMeta = sanitizeMetaForFirestore(state.meta);
-    if (cleanMeta) {
-      await fsMod.setDoc(fsMod.doc(db, 'meta', 'summary'), cleanMeta, { merge: true });
-    }
-    state.firestoreEmpty = false;
-    await loadFirestoreGames();
-    renderAll();
-    showToast(`已成功导入 ${seed.length} 款桌游到 Firestore`);
-  } catch (err) {
-    console.error('seed failed:', err);
-    showToast(`导入失败：${err.message}`, 4000);
-    if (btn) { btn.disabled = false; btn.textContent = '一键导入种子数据到 Firestore'; }
-  }
-}
-
-async function syncSeedUpdatesToFirestore() {
-  if (!state.fb || !isAdmin()) return;
-  const btn = $('#syncSeedFirestoreBtn');
-  if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
-  try {
-    const seed = await fetchSeedGames();
-    const { db, fsMod } = state.fb;
-    const existingById = new Map(state.games.map((g) => [g.docId, g]));
-    const redirects = (state.meta && state.meta.legacyDocIdRedirects) || {};
-
-    // Merge latest bucket/bggId/enName/coverUrl into Firestore while preserving any manual user edits
-    const ops = [];
-    for (const s of seed) {
-      const cur = existingById.get(s.docId);
-      const merged = cur ? {
-        ...s,
-        ...cur,
-        docId: s.docId,
-        bggId: s.bggId || cur.bggId || null,
-        enName: cur.enName || s.enName || '',
-        coverUrl: s.coverUrl || cur.coverUrl || '',
-        rank: s.rank ?? null,
-        rankBucket: s.rankBucket || '',
-        bucket: normalizeBucket(s.bucket),
-        private: Boolean(cur.private),
-        status: cur.status || s.status || '',
-        location: cur.location || s.location || '',
-        updatedAt: new Date().toISOString(),
-      } : { ...s, bucket: normalizeBucket(s.bucket), private: Boolean(s.private) };
-      ops.push({ type: 'set', docId: s.docId, data: merged });
-    }
-    // Clean up legacy name-* docs that have been migrated/merged into canonical bgg-* docs
-    for (const oldId of Object.keys(redirects)) {
-      if (existingById.has(oldId)) {
-        ops.push({ type: 'delete', docId: oldId });
-      }
-    }
-
-    const chunkSize = 350;
-    for (let i = 0; i < ops.length; i += chunkSize) {
-      const batch = fsMod.writeBatch(db);
-      for (const op of ops.slice(i, i + chunkSize)) {
-        const ref = fsMod.doc(db, 'games', op.docId);
-        if (op.type === 'set') batch.set(ref, op.data);
-        else batch.delete(ref);
-      }
-      await batch.commit();
-      if (btn) btn.textContent = `同步中 ${Math.min(i + chunkSize, ops.length)}/${ops.length}…`;
-    }
-    const cleanMeta = sanitizeMetaForFirestore(state.meta);
-    if (cleanMeta) {
-      await fsMod.setDoc(fsMod.doc(db, 'meta', 'summary'), cleanMeta, { merge: true });
-    }
-    await loadFirestoreGames();
-    renderAll();
-    showToast(`已同步 ${seed.length} 款最新分类与 BGG ID 到 Firestore`);
-  } catch (err) {
-    console.error('sync seed failed:', err);
-    showToast(`同步失败：${err.message}`, 4000);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '同步最新分类/BGG ID 到云端'; }
+    console.error(err);
+    $('#shelfWall').innerHTML = `<div class="empty-state">加载失败：${esc(err.message)}</div>`;
   }
 }
 
@@ -398,12 +207,13 @@ function getFilteredGames() {
   const query = q.trim().toLowerCase();
 
   return state.games.filter((g) => {
-    if (g.private && !isAdmin()) return false;
     if (query) {
       const hay = [
-        g.name, g.zhName, g.enName, g.bggId, g.location,
-        g.edition, g.notes, g.libraryName,
-        ...(g.tags || []), ...(g.categories || []), ...(g.mechanics || []),
+        g.name, g.zhName, g.enName, g.bggId, g.location, g.edition, g.notes,
+        ...(g.designers || []), ...(g.publishers || []),
+        ...(g.categories || []), ...(g.mechanics || []),
+        ...((g.jishi && g.jishi.tags) || []),
+        ...(g.components || []).map((c) => c.name),
       ].filter(Boolean).join(' ').toLowerCase();
       if (!hay.includes(query)) return false;
     }
@@ -414,140 +224,57 @@ function getFilteredGames() {
       const maxP = Number(g.maxPlayers || 0);
       if (p === 5) {
         if (!(best >= 5 || maxP >= 5)) return false;
-      } else if (best) {
-        if (best !== p && !(minP && maxP && p >= minP && p <= maxP)) return false;
       } else if (minP && maxP) {
         if (p < minP || p > maxP) return false;
+      } else if (best) {
+        if (best !== p) return false;
       } else {
         return false;
       }
     }
     if (diff && g.difficulty !== diff) return false;
     if (rank && g.rankBucket !== rank) return false;
-    if (location && g.location !== location && !(g.locations || []).includes(location)) return false;
+    if (location) {
+      const locs = [g.location, ...(g.locations || [])].filter(Boolean);
+      if (!locs.includes(location)) return false;
+    }
     if (data === 'own' && g.status !== 'own') return false;
+    if (data === 'unbox' && !findUnboxEntry(g)) return false;
+    if (data === 'bom' && !(g.components && g.components.length)) return false;
     if (data === 'rulebooks' && !(g.rulebooks && g.rulebooks.length)) return false;
     if (data === 'tts' && !(g.ttsData && g.ttsData.hasTts)) return false;
-    if (data === 'physical' && !hasPhysicalSpecs(g)) return false;
-    if (data === 'no-physical' && hasPhysicalSpecs(g)) return false;
-    if (data === 'models3d' && !(g.models3d && g.models3d.length)) return false;
     return true;
   });
 }
 
 function sortGames(list) {
-  const arr = [...list];
-  if (state.sortBy === 'name') {
-    arr.sort((a, b) => displayTitle(a).localeCompare(displayTitle(b), 'zh-CN'));
-  } else if (state.sortBy === 'weight') {
-    arr.sort((a, b) => (Number(b.weight) || 0) - (Number(a.weight) || 0));
-  } else if (state.sortBy === 'year') {
-    arr.sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
-  } else if (state.sortBy === 'updated') {
-    arr.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-  } else {
-    arr.sort((a, b) => {
+  const arr = list.slice();
+  const s = state.sortBy;
+  arr.sort((a, b) => {
+    if (s === 'rank') {
       const ra = a.rank && a.rank > 0 ? a.rank : 999999;
       const rb = b.rank && b.rank > 0 ? b.rank : 999999;
       if (ra !== rb) return ra - rb;
       return displayTitle(a).localeCompare(displayTitle(b), 'zh-CN');
-    });
-  }
+    }
+    if (s === 'rating') {
+      const ra = Number((a.bggStats && a.bggStats.average) || a.bggRating || 0);
+      const rb = Number((b.bggStats && b.bggStats.average) || b.bggRating || 0);
+      if (rb !== ra) return rb - ra;
+      return displayTitle(a).localeCompare(displayTitle(b), 'zh-CN');
+    }
+    if (s === 'weight') {
+      return Number(b.weight || 0) - Number(a.weight || 0);
+    }
+    if (s === 'year') {
+      return Number(b.year || 0) - Number(a.year || 0);
+    }
+    return displayTitle(a).localeCompare(displayTitle(b), 'zh-CN');
+  });
   return arr;
 }
 
-/* ─── Rendering ─── */
-function renderAll() {
-  renderTopbar();
-  renderBanner();
-  renderLocationOptions();
-  renderShelf();
-  renderCollection();
-  renderPhysical();
-}
-
-function renderTopbar() {
-  const badge = $('#modeBadge');
-  const authBtn = $('#authBtn');
-  if (state.mode === 'firestore') {
-    badge.textContent = 'Firestore 云端';
-    badge.className = 'mode-badge live';
-    if (state.user) {
-      authBtn.textContent = isAdmin() ? '已登录 (编辑)' : '已登录 (只读)';
-      authBtn.classList.toggle('signed-in', isAdmin());
-    } else {
-      authBtn.textContent = 'Google 登录';
-      authBtn.classList.remove('signed-in');
-    }
-  } else {
-    badge.textContent = '本地预览';
-    badge.className = 'mode-badge preview';
-    authBtn.textContent = state.previewAdmin ? '退出试编辑' : '本地试编辑';
-    authBtn.classList.toggle('signed-in', state.previewAdmin);
-  }
-
-  $('#addGameBtn').hidden = !isAdmin();
-  $('#exportJsonBtn').hidden = state.mode !== 'preview' || !isAdmin();
-
-  const hasFilter = Object.values(state.filters).some(Boolean);
-  $('#clearFiltersBtn').hidden = !hasFilter;
-}
-
-function renderBanner() {
-  const bar = $('#bannerBar');
-  if (state.mode === 'firestore' && state.firestoreEmpty) {
-    if (isAdmin()) {
-      bar.hidden = false;
-      bar.className = 'banner-bar';
-      bar.innerHTML = `<span>Firestore 数据库当前为空，目前展示本地种子数据（${state.games.length} 款）。</span>
-         <button id="seedFirestoreBtn" class="btn btn-primary btn-sm" type="button">一键导入种子数据到 Firestore</button>`;
-      const seedBtn = $('#seedFirestoreBtn');
-      if (seedBtn) seedBtn.addEventListener('click', seedAllToFirestore);
-    } else {
-      bar.hidden = true;
-      bar.innerHTML = '';
-    }
-  } else if (state.mode === 'preview') {
-    bar.hidden = false;
-    bar.className = 'banner-bar warn';
-    bar.innerHTML = `<span>当前为<strong>本地预览模式</strong>（未连接 Firebase）：所有修改仅暂存在本机浏览器；部署到 Antigravity Apps (Remote) 后自动切换为 Firestore + Google 登录。</span>
-      ${state.previewAdmin ? '<button id="resetPreviewBtn" class="btn btn-ghost btn-sm" type="button">清空本地试编辑</button>' : ''}`;
-    const resetBtn = $('#resetPreviewBtn');
-    if (resetBtn) {
-      resetBtn.addEventListener('click', async () => {
-        localStorage.removeItem(LOCAL_OVERRIDE_KEY);
-        localStorage.removeItem(LOCAL_DELETED_KEY);
-        const seed = await fetchSeedGames();
-        state.games = seed;
-        renderAll();
-        showToast('已重置为原始导出数据');
-      });
-    }
-  } else if (state.mode === 'firestore' && isAdmin() && state.meta) {
-    const redirects = state.meta.legacyDocIdRedirects || {};
-    const dirtyRankIds = new Set(['bgg-409324', 'bgg-423151', 'bgg-421240', 'bgg-418518', 'bgg-426536', 'bgg-361640', 'bgg-239963']);
-    const needsSync = state.games.some((g) =>
-      g.bucket === 'american' ||
-      Object.prototype.hasOwnProperty.call(redirects, g.docId) ||
-      (dirtyRankIds.has(g.docId) && g.rank != null)
-    );
-    if (needsSync) {
-      bar.hidden = false;
-      bar.className = 'banner-bar';
-      bar.innerHTML = `<span>检测到云端数据有旧分类或待补齐 BGG ID 的条目（已保留你的手工编辑）。</span>
-        <button id="syncSeedFirestoreBtn" class="btn btn-primary btn-sm" type="button">同步最新分类/BGG ID 到云端</button>`;
-      const syncBtn = $('#syncSeedFirestoreBtn');
-      if (syncBtn) syncBtn.addEventListener('click', syncSeedUpdatesToFirestore);
-    } else {
-      bar.hidden = true;
-      bar.innerHTML = '';
-    }
-  } else {
-    bar.hidden = true;
-    bar.innerHTML = '';
-  }
-}
-
+/* ─── Render Controls ─── */
 function renderLocationOptions() {
   const sel = $('#filterLocation');
   const prev = sel.value;
@@ -557,12 +284,38 @@ function renderLocationOptions() {
     for (const l of g.locations || []) if (l) locs.add(l);
   }
   const sorted = Array.from(locs).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  sel.innerHTML = '<option value="">位置</option>' +
+  sel.innerHTML = '<option value="">全部位置</option>' +
     sorted.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
   sel.value = locs.has(prev) ? prev : '';
 }
 
-function renderCoverHtml(g, cls = '') {
+function setActiveView(viewName) {
+  state.activeView = viewName;
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${viewName}`));
+  $$('.tab[data-view]').forEach((t) => {
+    const on = t.dataset.view === viewName;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  // Hide top filter bar while viewing a full dedicated game page
+  $('#filterBar').hidden = viewName === 'detail';
+}
+
+function renderAll() {
+  $('#brandCount').textContent = `${state.games.length} 款`;
+  $('#editModeBtn').classList.toggle('active-toggle', state.editMode);
+  $('#editModeBtn').textContent = state.editMode ? '退出编辑' : '编辑模式';
+  $('#exportJsonBtn').hidden = !state.editMode;
+  $('#clearFiltersBtn').hidden = !Object.values(state.filters).some(Boolean);
+
+  renderShelf();
+  renderCollection();
+  if (state.activeView === 'detail' && state.selectedId) {
+    renderDetailPage();
+  }
+}
+
+function renderCoverImg(g, cls = '') {
   const title = displayTitle(g);
   if (g.coverUrl) {
     return `<img class="${cls}" src="${esc(g.coverUrl)}" alt="${esc(title)}" loading="lazy" decoding="async" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex'">
@@ -571,907 +324,537 @@ function renderCoverHtml(g, cls = '') {
   return `<div class="cover-placeholder">${esc(title)}</div>`;
 }
 
+/* ─── View 1: Compact Wooden Board Game Shelf ─── */
 function renderShelf() {
   const filtered = sortGames(getFilteredGames());
   const byBucket = new Map(BUCKETS.map((b) => [b.id, []]));
   for (const g of filtered) {
-    const bid = normalizeBucket(g.bucket);
-    byBucket.get(bid).push(g);
+    byBucket.get(normalizeBucket(g.bucket)).push(g);
   }
 
-  // Mobile bucket filter pills
-  const pillBar = $('#shelfMobileBucketBar');
+  const pillBar = $('#shelfBucketBar');
   pillBar.innerHTML =
-    `<button class="bucket-pill ${state.activeMobileBucket === 'all' ? 'active' : ''}" data-mbucket="all" type="button">全部 (${filtered.length})</button>` +
+    `<button class="bucket-pill ${state.activeBucket === 'all' ? 'active' : ''}" data-bucket="all" type="button">全架 (${filtered.length})</button>` +
     BUCKETS.filter((b) => (byBucket.get(b.id) || []).length > 0).map((b) => {
       const cnt = byBucket.get(b.id).length;
-      return `<button class="bucket-pill ${state.activeMobileBucket === b.id ? 'active' : ''}" data-mbucket="${b.id}" style="--pill-color:${b.color}" type="button">${b.label} (${cnt})</button>`;
+      return `<button class="bucket-pill ${state.activeBucket === b.id ? 'active' : ''}" data-bucket="${b.id}" style="--pill-color:${b.color}" type="button">${b.short} (${cnt})</button>`;
     }).join('');
+
   $$('.bucket-pill', pillBar).forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.activeMobileBucket = btn.dataset.mbucket;
+      state.activeBucket = btn.dataset.bucket;
       renderShelf();
     });
   });
 
-  const grid = $('#shelfGrid');
-  const isNarrow = window.innerWidth <= 780;
-  const colsToShow = BUCKETS.filter((b) => {
-    const list = byBucket.get(b.id) || [];
-    if (b.id === 'other' && list.length === 0) return false;
-    if (isNarrow && state.activeMobileBucket !== 'all' && state.activeMobileBucket !== b.id) return false;
+  const ownCnt = filtered.filter((g) => g.status === 'own').length;
+  const bomCnt = filtered.filter((g) => g.components && g.components.length).length;
+  $('#shelfSummaryText').textContent = `当前架上 ${filtered.length} 盒 · 已藏 ${ownCnt} · 含配件/玩法详录 ${bomCnt}`;
+
+  const baysToShow = BUCKETS.filter((b) => {
+    const lst = byBucket.get(b.id) || [];
+    if (!lst.length) return false;
+    if (state.activeBucket !== 'all' && state.activeBucket !== b.id) return false;
     return true;
   });
 
-  // Hide empty 'other' column automatically; keep 5 primary columns clean on desktop
-  grid.style.gridTemplateColumns = (!isNarrow && colsToShow.length === 6)
-    ? 'repeat(6, minmax(0, 1fr))'
-    : (!isNarrow && colsToShow.length <= 5 ? `repeat(${Math.max(1, colsToShow.length)}, minmax(0, 1fr))` : '');
+  const wall = $('#shelfWall');
+  if (!baysToShow.length) {
+    wall.innerHTML = '<div class="empty-state">没有符合条件的桌游，点右上角「重置」查看全部 403 盒。</div>';
+    return;
+  }
 
-  grid.innerHTML = colsToShow.map((b) => {
+  wall.innerHTML = baysToShow.map((b) => {
     const list = byBucket.get(b.id) || [];
-    const expanded = state.expandedBuckets.has(b.id) || Boolean(state.filters.q);
-    const visible = expanded ? list : list.slice(0, SHELF_INITIAL_LIMIT);
-    const cardsHtml = visible.length
-      ? visible.map((g) => {
-          const dots = [];
-          if (g.rulebooks && g.rulebooks.length) dots.push('<span class="mini-dot pdf" title="有规则书">书</span>');
-          if (g.ttsData && g.ttsData.hasTts) dots.push('<span class="mini-dot tts" title="有 TTS 卡图索引">卡</span>');
-          if (hasPhysicalSpecs(g)) dots.push('<span class="mini-dot phy" title="已录物理规格">规</span>');
-          if (g.models3d && g.models3d.length) dots.push('<span class="mini-dot m3d" title="有 3D 模型">3D</span>');
-          const metaBits = [];
-          if (g.playerRange) metaBits.push(g.playerRange.replace('人', ''));
-          if (g.location) metaBits.push(g.location);
-          return `<button class="game-card" data-id="${esc(g.docId)}" type="button">
-            <div class="card-cover-wrap">
-              ${renderCoverHtml(g)}
-              ${g.rank && g.rank > 0 ? `<span class="rank-tag">#${g.rank}</span>` : ''}
-              ${dots.length ? `<div class="card-badges">${dots.join('')}</div>` : ''}
-            </div>
-            <div class="card-body">
-              <div class="card-title">${esc(displayTitle(g))}</div>
-              <div class="card-meta">${esc(metaBits.join(' · ') || (DIFF_LABELS[g.difficulty] || ''))}</div>
-            </div>
-          </button>`;
-        }).join('')
-      : '<div class="empty-state" style="grid-column:1/-1;padding:18px 8px">无匹配</div>';
+    const singleBayMode = state.activeBucket !== 'all' || Boolean(state.filters.q);
+    const expanded = singleBayMode || state.expandedBays.has(b.id);
+    const visible = expanded ? list : list.slice(0, BAY_INITIAL_LIMIT);
 
-    const moreBtn = !expanded && list.length > SHELF_INITIAL_LIMIT
-      ? `<button class="btn btn-ghost btn-sm col-more-btn" data-expand="${b.id}" type="button">展开剩余 ${list.length - SHELF_INITIAL_LIMIT} 款</button>`
+    // Chunk into wooden shelf rows (~12 per plank on desktop, visually separated by wood planks)
+    const tilesHtml = visible.map((g) => {
+      const rating = Number((g.bggStats && g.bggStats.average) || g.bggRating || 0);
+      const unbox = findUnboxEntry(g);
+      const rankHtml = g.rank ? `<span class="box-rank ${g.rank <= 100 ? 'top100' : ''}">#${g.rank}</span>` : '';
+      const ratingHtml = rating > 0 ? `<span class="box-rating">${rating.toFixed(1)}</span>` : '';
+      const unboxHtml = unbox ? `<span class="box-unbox-tag">3D开盒</span>` : '';
+      const microBits = [];
+      if (g.playerRange) microBits.push(g.playerRange);
+      else if (g.minPlayers && g.maxPlayers) microBits.push(`${g.minPlayers}-${g.maxPlayers}人`);
+      if (g.weight) microBits.push(`重${Number(g.weight).toFixed(1)}`);
+      else if (g.location) microBits.push(g.location);
+
+      return `<button class="box-tile" data-id="${esc(g.docId)}" type="button" title="${esc(displayTitle(g))}${displayEn(g) ? ' · ' + esc(displayEn(g)) : ''}">
+        <div class="box-cover-frame">
+          ${renderCoverImg(g)}
+          ${rankHtml}
+          ${ratingHtml}
+          ${unboxHtml}
+        </div>
+        <div class="box-caption">
+          <div class="box-title">${esc(displayTitle(g))}</div>
+          <div class="box-sub">${esc(microBits.join(' · ') || (g.year ? String(g.year) : '点击查看详情'))}</div>
+        </div>
+      </button>`;
+    }).join('');
+
+    const moreHtml = (!expanded && list.length > visible.length)
+      ? `<div class="shelf-expand-bar"><button class="btn btn-ghost btn-sm" data-expand-bay="${b.id}" type="button">展开本架全部 ${list.length} 盒（还有 ${list.length - visible.length} 盒）</button></div>`
       : '';
 
-    return `<div class="shelf-col" style="--col-color:${b.color};--col-bg:${b.bg}">
-      <div class="shelf-col-head">
-        <span class="shelf-col-title">${b.label}</span>
-        <span class="shelf-col-count">${list.length}</span>
+    return `<section class="shelf-bay">
+      <div class="shelf-bay-head">
+        <div class="shelf-bay-title">
+          <span class="bay-dot" style="--bay-color:${b.color}"></span>
+          <span>${b.label}</span>
+          <span class="bay-count">${list.length} 盒</span>
+        </div>
+        ${state.activeBucket === 'all' ? `<button class="btn btn-ghost btn-sm" data-focus-bay="${b.id}" type="button">只看此架 →</button>` : `<button class="btn btn-ghost btn-sm" data-focus-bay="all" type="button">← 看全架</button>`}
       </div>
-      <div class="shelf-cards">${cardsHtml}</div>
-      ${moreBtn}
-    </div>`;
+      <div class="shelf-rows-wrap">
+        <div class="shelf-row">${tilesHtml}</div>
+      </div>
+      ${moreHtml}
+    </section>`;
   }).join('');
 
-  $$('.game-card', grid).forEach((el) => {
+  $$('.box-tile', wall).forEach((el) => {
     el.addEventListener('click', () => openDetail(el.dataset.id));
   });
-  $$('[data-expand]', grid).forEach((btn) => {
+  $$('[data-expand-bay]', wall).forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.expandedBuckets.add(btn.dataset.expand);
+      state.expandedBays.add(btn.dataset.expandBay);
       renderShelf();
     });
   });
+  $$('[data-focus-bay]', wall).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeBucket = btn.dataset.focusBay;
+      renderShelf();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
 }
 
+/* ─── View 2: Compact List View (全部总表) ─── */
 function renderCollection() {
   const filtered = sortGames(getFilteredGames());
-  const owned = filtered.filter((g) => g.status === 'own').length;
-  const withRules = filtered.filter((g) => g.rulebooks && g.rulebooks.length).length;
-  const withTts = filtered.filter((g) => g.ttsData && g.ttsData.hasTts).length;
+  const ownCnt = filtered.filter((g) => g.status === 'own').length;
+  const rankedCnt = filtered.filter((g) => g.rank).length;
+  const bomCnt = filtered.filter((g) => g.components && g.components.length).length;
 
   $('#collectionStats').innerHTML = `
-    <span class="stat-chip">当前筛选 <strong>${filtered.length}</strong> 款</span>
-    <span class="stat-chip">已拥有 <strong>${owned}</strong></span>
-    <span class="stat-chip">有规则书 <strong>${withRules}</strong></span>
-    <span class="stat-chip">TTS 索引 <strong>${withTts}</strong></span>
+    <span class="stat-chip">共 <strong>${filtered.length}</strong> 款</span>
+    <span class="stat-chip">已拥有 <strong>${ownCnt}</strong></span>
+    <span class="stat-chip">BGG 有排名 <strong>${rankedCnt}</strong></span>
+    <span class="stat-chip">含配件与玩法详录 <strong>${bomCnt}</strong></span>
   `;
 
-  const list = $('#collectionList');
+  const listEl = $('#collectionList');
   if (!filtered.length) {
-    list.innerHTML = '<div class="empty-state">没有符合条件的桌游</div>';
+    listEl.innerHTML = '<div class="empty-state">没有符合条件的桌游</div>';
     return;
   }
-
-  list.innerHTML = filtered.slice(0, 250).map((g) => {
+  listEl.innerHTML = filtered.map((g) => {
     const bm = bucketMeta(g.bucket);
-    const pills = [];
-    if (g.status === 'own') pills.push('<span class="pill own">已拥有</span>');
-    else if (g.status === 'want') pills.push('<span class="pill want">想玩/买</span>');
-    if (g.location) pills.push(`<span class="pill">${esc(g.location)}</span>`);
-    if (g.rank) pills.push(`<span class="pill">BGG #${g.rank}</span>`);
-    if (g.rulebooks && g.rulebooks.length) pills.push(`<span class="pill pdf">${g.rulebooks.length} 规则书</span>`);
-    if (g.ttsData && g.ttsData.hasTts) pills.push(`<span class="pill tts">TTS ${g.ttsData.modCount}</span>`);
-    if (hasPhysicalSpecs(g)) pills.push('<span class="pill phy">物理已录</span>');
-    if (g.models3d && g.models3d.length) pills.push(`<span class="pill m3d">3D ${g.models3d.length}</span>`);
-
-    const subBits = [bm.label];
-    if (g.enName && g.enName !== displayTitle(g)) subBits.push(g.enName);
-    if (g.playerRange) subBits.push(g.playerRange);
-    if (g.weight) subBits.push(`复杂度 ${g.weight}`);
-
+    const rating = Number((g.bggStats && g.bggStats.average) || g.bggRating || 0);
+    const subBits = [bm.short, displayEn(g), g.playerRange, g.weight ? `重度 ${g.weight}` : '', g.location].filter(Boolean);
     return `<button class="coll-row" data-id="${esc(g.docId)}" type="button">
-      <div style="position:relative;width:52px;height:52px;border-radius:8px;overflow:hidden;flex-shrink:0">${renderCoverHtml(g, 'coll-thumb')}</div>
-      <div style="min-width:0">
+      ${renderCoverImg(g, 'coll-thumb')}
+      <div class="coll-main">
         <div class="coll-title">${esc(displayTitle(g))}</div>
         <div class="coll-sub">${esc(subBits.join(' · '))}</div>
       </div>
-      <div class="coll-tags coll-tags-col">${pills.join('')}</div>
-      <div class="coll-extra" style="font-size:12px;color:var(--ink-4)">${g.year || ''}</div>
+      <div class="coll-right">
+        <span style="color:var(--gold);font-weight:700">${g.rank ? `#${g.rank}` : '—'}</span>
+        <span style="color:var(--ok)">${rating > 0 ? `${rating.toFixed(1)} ★` : ''}</span>
+      </div>
     </button>`;
-  }).join('') + (filtered.length > 250 ? `<div class="empty-state">已显示前 250 款，请使用上方搜索或筛选缩小范围（共 ${filtered.length} 款）。</div>` : '');
+  }).join('');
 
-  $$('.coll-row', list).forEach((el) => {
+  $$('.coll-row', listEl).forEach((el) => {
     el.addEventListener('click', () => openDetail(el.dataset.id));
   });
 }
 
-function renderPhysical() {
-  const all = state.games.filter((g) => !g.private || isAdmin());
-  const total = Math.max(1, all.length);
-  const phyCount = all.filter(hasPhysicalSpecs).length;
-  const ttsCount = all.filter((g) => g.ttsData && g.ttsData.hasTts).length;
-  const ruleCount = all.filter((g) => g.rulebooks && g.rulebooks.length).length;
-  const modelCount = all.filter((g) => g.models3d && g.models3d.length).length;
-  const driveCount = all.filter((g) => Boolean(g.gdriveFolderUrl)).length;
-
-  const cards = [
-    { label: '物理规格录入', val: phyCount, pct: (phyCount / total) * 100, color: 'var(--ok)', sub: `占全部 ${all.length} 款的 ${((phyCount / total) * 100).toFixed(1)}%` },
-    { label: '已关联 TTS 卡图', val: ttsCount, pct: (ttsCount / total) * 100, color: '#8fc7ff', sub: '含 Workshop 模组与卡组索引' },
-    { label: '已关联规则书', val: ruleCount, pct: (ruleCount / total) * 100, color: '#e2be76', sub: `合计 ${all.reduce((s, g) => s + (g.rulebooks?.length || 0), 0)} 份文档` },
-    { label: '已关联 Google Drive', val: driveCount, pct: (driveCount / total) * 100, color: 'var(--accent-hi)', sub: '大文件 / 卡图 / 原件冷存储' },
-    { label: '3D 模型记录', val: modelCount, pct: (modelCount / total) * 100, color: '#c7a0e8', sub: '可随时补充 STL / 3MF 链接' },
-  ];
-
-  $('#physicalDashboard').innerHTML = cards.map((c) => `
-    <div class="metric-card">
-      <div class="metric-label">${c.label}</div>
-      <div class="metric-val">${c.val}</div>
-      <div class="metric-bar"><i style="width:${Math.min(100, Math.max(c.val ? 2 : 0, c.pct))}%;--bar-color:${c.color}"></i></div>
-      <div class="metric-sub">${c.sub}</div>
-    </div>
-  `).join('');
-
-  const pFilters = [
-    { id: 'all', label: '全部' },
-    { id: 'has-unbox', label: `3D 开盒图鉴 (${state.unboxGames.length})` },
-    { id: 'missing-phy', label: '待录物理规格' },
-    { id: 'has-phy', label: '已录物理规格' },
-    { id: 'has-tts', label: '有 TTS 卡图' },
-    { id: 'has-3d', label: '有 3D 模型' },
-  ];
-  const chips = $('#physicalFilterChips');
-  chips.innerHTML = pFilters.map((f) =>
-    `<button class="chip-btn ${state.physicalFilter === f.id ? 'active' : ''}" data-pf="${f.id}" type="button">${f.label}</button>`
-  ).join('') + `<a class="btn btn-sm" style="margin-left:auto" href="/unbox/">进入 3D 开盒展厅 →</a>`;
-  $$('.chip-btn', chips).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.physicalFilter = btn.dataset.pf;
-      renderPhysical();
-    });
-  });
-
-  let list = sortGames(getFilteredGames());
-  if (state.physicalFilter === 'has-unbox') list = list.filter((g) => Boolean(findUnboxEntry(g)));
-  if (state.physicalFilter === 'missing-phy') list = list.filter((g) => !hasPhysicalSpecs(g));
-  if (state.physicalFilter === 'has-phy') list = list.filter(hasPhysicalSpecs);
-  if (state.physicalFilter === 'has-tts') list = list.filter((g) => g.ttsData && g.ttsData.hasTts);
-  if (state.physicalFilter === 'has-3d') list = list.filter((g) => g.models3d && g.models3d.length);
-
-  const grid = $('#physicalGrid');
-  if (!list.length) {
-    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1">没有符合条件的桌游</div>';
-    return;
-  }
-  grid.innerHTML = list.slice(0, 120).map((g) => {
-    const p = g.physical || {};
-    const unbox = findUnboxEntry(g);
-    const sleeveCount = Array.isArray(p.sleeveSpecs) ? p.sleeveSpecs.reduce((s, x) => s + (Number(x.count) || 0), 0) : 0;
-    const pills = [];
-    if (unbox) pills.push(`<span class="pill unbox">3D 开盒 · ${unbox.cards_count} 卡</span>`);
-    if (p.boxDimsMm) pills.push(`<span class="pill phy">${esc(p.boxDimsMm)} mm</span>`);
-    if (sleeveCount) pills.push(`<span class="pill phy">牌套 ${sleeveCount}</span>`);
-    if (g.ttsData && g.ttsData.hasTts) {
-      const label = g.ttsData.totalCards ? `TTS ${g.ttsData.totalCards} 卡` : `TTS ${g.ttsData.modCount} 模组`;
-      pills.push(`<span class="pill tts">${label}</span>`);
-    }
-    if (g.models3d && g.models3d.length) pills.push(`<span class="pill m3d">3D ${g.models3d.length}</span>`);
-    if (!pills.length) pills.push('<span class="pill">待补充物理规格</span>');
-
-    return `<button class="phy-card" data-id="${esc(g.docId)}" type="button">
-      <div style="width:58px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0">${renderCoverHtml(g)}</div>
-      <div class="phy-card-info">
-        <div class="phy-card-title">${esc(displayTitle(g))}</div>
-        <div class="phy-card-meta">${esc([g.location, g.rank ? `BGG #${g.rank}` : '', g.playerRange].filter(Boolean).join(' · '))}</div>
-        <div class="coll-tags">${pills.join('')}</div>
-      </div>
-    </button>`;
-  }).join('');
-  $$('.phy-card', grid).forEach((el) => {
-    el.addEventListener('click', () => openDetail(el.dataset.id, 'physical'));
-  });
-}
-
-/* ─── Deep Link Routing (?game=<id> or /game/<id>) ─── */
-function getGameLinkSlug(g) {
-  if (!g) return '';
-  return g.bggId ? String(g.bggId) : String(g.docId || '');
-}
-
-function getGameShareUrl(g) {
-  const slug = getGameLinkSlug(g);
-  return `${window.location.origin}/game/${encodeURIComponent(slug)}`;
-}
-
-function extractGameTokenFromUrl() {
-  const m = window.location.pathname.match(/^\/game\/([^/]+)\/?$/);
-  if (m && m[1]) return decodeURIComponent(m[1]).trim();
-  const q = new URLSearchParams(window.location.search).get('game');
-  return q ? q.trim() : '';
-}
-
-function findGameByToken(token) {
-  if (!token) return null;
-  const low = token.toLowerCase();
-  const pool = state.games.filter((g) => !g.private || isAdmin());
-  return (
-    pool.find((g) => String(g.bggId || '') === token) ||
-    pool.find((g) => String(g.docId || '').toLowerCase() === low) ||
-    pool.find((g) => String(g.docId || '').toLowerCase() === `bgg-${low}`) ||
-    null
-  );
-}
-
-function openGameFromUrl() {
-  const token = extractGameTokenFromUrl();
-  if (!token) {
-    if (state.selectedId) closeDetail({ updateUrl: false });
-    return;
-  }
-  const hit = findGameByToken(token);
-  if (hit && state.selectedId !== hit.docId) {
-    openDetail(hit.docId, 'overview', { pushUrl: false });
-  }
-}
-
-/* ─── Detail Modal ─── */
-function openDetail(docId, subtab = 'overview', { pushUrl = true } = {}) {
+/* ─── View 3: Dedicated Comprehensive Game Detail Page (/game/<id>) ─── */
+function openDetail(docId, { pushUrl = true } = {}) {
   const g = state.games.find((x) => x.docId === docId);
   if (!g) return;
+  if (state.activeView !== 'detail') state.prevListView = state.activeView;
   state.selectedId = docId;
   state.selectedDraft = clone(g);
-  state.selectedDraft.bucket = normalizeBucket(state.selectedDraft.bucket);
   state.selectedDraft.physical = state.selectedDraft.physical || { boxDimsMm: '', weightGrams: null, sleeveSpecs: [], storageNotes: '', componentSummary: '' };
   state.selectedDraft.components = state.selectedDraft.components || [];
-  state.selectedDraft.models3d = state.selectedDraft.models3d || [];
-  state.selectedDraft.customLinks = state.selectedDraft.customLinks || [];
-  state.selectedDraft.gallery = state.selectedDraft.gallery || [];
-  state.selectedSubtab = subtab;
 
-  const cov = $('#detailCover');
-  cov.onerror = () => { cov.src = TRANSPARENT_PX; cov.hidden = true; };
-  if (g.coverUrl) {
-    cov.src = g.coverUrl;
-    cov.hidden = false;
-  } else {
-    cov.src = TRANSPARENT_PX;
-    cov.hidden = true;
-  }
-  $('#detailTitle').textContent = displayTitle(g);
-  $('#detailSubtitle').textContent = displaySubtitle(g);
-  $('#saveStatus').textContent = '';
-  $('#detailFooter').hidden = !isAdmin();
-
-  $('#detailOverlay').hidden = false;
-  document.body.style.overflow = 'hidden';
+  setActiveView('detail');
   if (pushUrl) {
-    const slug = getGameLinkSlug(g);
-    const nextUrl = `/game/${encodeURIComponent(slug)}`;
+    const nextUrl = `/game/${encodeURIComponent(getGameLinkSlug(g))}`;
     if (window.location.pathname + window.location.search !== nextUrl) {
       history.pushState({ gameId: docId }, '', nextUrl);
     }
   }
-  renderDetailSubtab();
+  renderDetailPage();
+  window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 function closeDetail({ updateUrl = true } = {}) {
-  $('#detailOverlay').hidden = true;
-  const cov = $('#detailCover');
-  if (cov) { cov.src = TRANSPARENT_PX; cov.hidden = true; }
-  document.body.style.overflow = '';
   state.selectedId = null;
   state.selectedDraft = null;
+  setActiveView(state.prevListView || 'shelf');
   if (updateUrl && extractGameTokenFromUrl()) {
     history.pushState({}, '', '/');
   }
 }
 
-function renderDetailSubtab() {
+function syncRouteFromUrl() {
+  const token = extractGameTokenFromUrl();
+  if (!token) {
+    if (state.activeView === 'detail') closeDetail({ updateUrl: false });
+    return;
+  }
+  const hit = findGameByToken(token);
+  if (hit) {
+    openDetail(hit.docId, { pushUrl: false });
+  } else {
+    showToast(`未找到编号为 ${token} 的桌游`);
+    closeDetail({ updateUrl: true });
+  }
+}
+
+function renderDetailPage() {
   const g = state.selectedDraft;
   if (!g) return;
-  const editable = isAdmin();
-  $$('.subtab').forEach((t) => {
-    t.classList.toggle('active', t.dataset.subtab === state.selectedSubtab);
-  });
-
-  const body = $('#detailBody');
-  if (state.selectedSubtab === 'overview') {
-    body.innerHTML = renderOverviewTab(g, editable);
-    if (editable) bindOverviewInputs(g, body);
-  } else if (state.selectedSubtab === 'rules') {
-    body.innerHTML = renderRulesTab(g, editable);
-    if (editable) bindRulesInputs(g, body);
-  } else if (state.selectedSubtab === 'physical') {
-    body.innerHTML = renderPhysicalTab(g, editable);
-    if (editable) bindPhysicalInputs(g, body);
-  } else if (state.selectedSubtab === 'cards') {
-    body.innerHTML = renderCardsTab(g, editable);
-    if (editable) bindCardsInputs(g, body);
-  }
-}
-
-function renderOverviewTab(g, editable) {
-  const d = editable ? '' : 'disabled';
   const bm = bucketMeta(g.bucket);
-  const kvs = [
-    { k: 'BGG 排名', v: g.rank ? `#${g.rank}` : '—' },
-    { k: 'BGG 评分 / 复杂度', v: `${g.bggRating || '—'} / ${g.weight || '—'}` },
-    { k: '人数 / 时长', v: `${g.playerRange || '—'}${g.playTimeMin ? ` · ${g.playTimeMin} 分钟` : ''}` },
-    { k: '集石排名 / 分类', v: g.jishi ? `${g.jishi.jrank ? `#${g.jishi.jrank}` : '—'} · ${bm.label}` : bm.label },
-  ];
-  const extLinks = [];
-  if (g.bggId) extLinks.push(`<a class="btn btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}" target="_blank" rel="noopener">BGG 主页 ↗</a>`);
-  if (g.jishi && g.jishi.url) extLinks.push(`<a class="btn btn-sm" href="${esc(g.jishi.url)}" target="_blank" rel="noopener">集石详情 ↗</a>`);
-  if (g.gdriveFolderUrl) extLinks.push(`<a class="btn btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">Google Drive 目录 ↗</a>`);
+  const unbox = findUnboxEntry(g);
+  const bs = g.bggStats || {};
+  const rating = Number(bs.average || g.bggRating || 0);
+  const bayes = Number(bs.bayesAverage || 0);
+  const users = Number(bs.usersRated || 0);
+  const subRanks = Array.isArray(bs.subRanks) ? bs.subRanks : [];
+  const designers = (g.designers && g.designers.length) ? g.designers.join(' / ') : ((g.jishi && g.jishi.designer) || '');
+  const publishers = (g.publishers && g.publishers.length) ? g.publishers.join(' / ') : ((g.jishi && g.jishi.publisher) || '');
+  const playersTxt = g.playerRange || (g.minPlayers && g.maxPlayers ? `${g.minPlayers}–${g.maxPlayers} 人` : '—');
+  const bestTxt = [g.bestPlayers ? `最佳 ${g.bestPlayers} 人` : '', g.minAge ? `${g.minAge}+ 岁` : ''].filter(Boolean).join(' · ');
+  const timeTxt = g.playTimeMin ? `${g.playTimeMin} 分钟` : ((g.jishi && g.jishi.ptime) ? `${g.jishi.ptime}` : '—');
+  const jrank = g.jishi && g.jishi.jrank ? `#${g.jishi.jrank}` : '—';
 
-  return `
-    ${renderUnboxCallout(g)}
-    <div class="kv-grid">${kvs.map((x) => `<div class="kv-box"><div class="kv-k">${x.k}</div><div class="kv-v">${esc(x.v)}</div></div>`).join('')}</div>
-    ${extLinks.length ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">${extLinks.join('')}</div>` : ''}
-    <div class="section-block">
-      <div class="section-title-row"><h3 class="section-title">收藏信息${editable ? '（可直接编辑并保存）' : '（只读）'}</h3></div>
-      <div class="form-grid">
-        <label class="field">
-          <span>中文名 / 显示名</span>
-          <input data-field="zhName" value="${esc(g.zhName || g.name || '')}" ${d}>
-        </label>
-        <label class="field">
-          <span>英文原名</span>
-          <input data-field="enName" value="${esc(g.enName || '')}" ${d}>
-        </label>
-        <label class="field">
-          <span>收藏状态</span>
-          <select data-field="status" ${d}>
-            <option value="own" ${g.status === 'own' ? 'selected' : ''}>已拥有</option>
-            <option value="want" ${g.status === 'want' ? 'selected' : ''}>想玩/想买</option>
-            <option value="" ${!g.status ? 'selected' : ''}>未标记</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>存放位置</span>
-          <input data-field="location" value="${esc(g.location || '')}" placeholder="客厅 / 卧室" ${d}>
-        </label>
-        <label class="field">
-          <span>分类列</span>
-          <select data-field="bucket" ${d}>
-            ${BUCKETS.map((b) => `<option value="${b.id}" ${g.bucket === b.id ? 'selected' : ''}>${b.label}</option>`).join('')}
-          </select>
-        </label>
-        <label class="field">
-          <span>上手难度</span>
-          <select data-field="difficulty" ${d}>
-            <option value="easy" ${g.difficulty === 'easy' ? 'selected' : ''}>简单</option>
-            <option value="medium" ${g.difficulty === 'medium' ? 'selected' : ''}>中等</option>
-            <option value="hard" ${g.difficulty === 'hard' ? 'selected' : ''}>困难</option>
-            <option value="" ${!g.difficulty ? 'selected' : ''}>未指定</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>数量</span>
-          <input data-field="quantity" type="number" min="0" value="${esc(g.quantity ?? 0)}" ${d}>
-        </label>
-        <label class="field">
-          <span>版本 / 语言</span>
-          <input data-field="edition" value="${esc(g.edition || '')}" placeholder="中文版 / 典藏版" ${d}>
-        </label>
-        <label class="field">
-          <span>BGG ID</span>
-          <input data-field="bggId" type="number" min="0" value="${esc(g.bggId ?? '')}" placeholder="例如：182028" ${d}>
-        </label>
-        <div class="span-2 check-row">
-          <label class="check-item"><input type="checkbox" data-check="sleeves" ${g.sleeves ? 'checked' : ''} ${d}> 已套牌套</label>
-          <label class="check-item"><input type="checkbox" data-check="organizer" ${g.organizer ? 'checked' : ''} ${d}> 有收纳内衬</label>
-          <label class="check-item"><input type="checkbox" data-check="upgrades" ${g.upgrades ? 'checked' : ''} ${d}> 有配件升级</label>
-          <label class="check-item"><input type="checkbox" data-check="private" ${g.private ? 'checked' : ''} ${d}> 仅自己可见</label>
-        </div>
-        <label class="field span-2">
-          <span>个人备注</span>
-          <textarea data-field="notes" rows="3" ${d}>${esc(g.notes || '')}</textarea>
-        </label>
-      </div>
-    </div>
-    ${(g.categories?.length || g.mechanics?.length) ? `
-      <div class="section-block">
-        <div class="section-title-row"><h3 class="section-title">分类与机制</h3></div>
-        <div class="coll-tags">
-          ${(g.categories || []).map((c) => `<span class="pill">${esc(c)}</span>`).join('')}
-          ${(g.mechanics || []).map((m) => `<span class="pill">${esc(m)}</span>`).join('')}
-        </div>
-      </div>` : ''}
-  `;
-}
+  // External & action buttons
+  const actionBtns = [];
+  if (unbox) {
+    actionBtns.push(`<a class="btn btn-gold" href="${esc(unbox.url)}">打开 3D 开盒摆桌图鉴 →</a>`);
+  }
+  if (g.bggId) {
+    actionBtns.push(`<a class="btn btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}" target="_blank" rel="noopener">BGG 主页 (#${g.bggId}) ↗</a>`);
+  }
+  if (g.jishi && g.jishi.url) {
+    actionBtns.push(`<a class="btn btn-sm" href="${esc(g.jishi.url)}" target="_blank" rel="noopener">集石详情 ↗</a>`);
+  }
+  if (g.gdriveFolderUrl) {
+    actionBtns.push(`<a class="btn btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">Google Drive 资料库 ↗</a>`);
+  }
 
-function bindOverviewInputs(g, root) {
-  $$('[data-field]', root).forEach((el) => {
-    el.addEventListener('input', () => {
-      const k = el.dataset.field;
-      if (k === 'quantity') g[k] = Number(el.value) || 0;
-      else if (k === 'bggId') g[k] = Number(el.value) > 0 ? Number(el.value) : null;
-      else g[k] = el.value;
-      if (k === 'zhName' && el.value.trim()) g.name = el.value.trim();
-    });
-  });
-  $$('[data-check]', root).forEach((el) => {
-    el.addEventListener('change', () => { g[el.dataset.check] = el.checked; });
-  });
-}
+  // Section 1: What's in the Box (Components BOM + Sleeves)
+  const phy = g.physical || {};
+  const bom = g.components || [];
+  const sleeves = phy.sleeveSpecs || [];
+  const totalSleeves = sleeves.reduce((acc, s) => acc + (Number(s.count) || 0), 0);
 
-function renderRulesTab(g, editable) {
+  const bomTableHtml = bom.length
+    ? `<div class="bom-table-wrap"><table class="data-table">
+        <thead><tr><th>类别</th><th>配件名称</th><th>数量</th><th>物理规格 / 内容说明</th></tr></thead>
+        <tbody>${bom.map((c) => `
+          <tr>
+            <td><span class="pill">${esc(c.category || '配件')}</span></td>
+            <td><strong>${esc(c.name || '')}</strong>${c.ruleAnchor ? `<div class="icon-ref">${esc(c.ruleAnchor)}</div>` : ''}</td>
+            <td class="bom-qty">${esc(c.qty || (c.count ? `×${c.count}` : '—'))}</td>
+            <td style="color:var(--ink-2)">${esc(c.spec || c.note || '—')}</td>
+          </tr>`).join('')}</tbody>
+      </table></div>`
+    : '<div class="empty-state" style="padding:18px">暂未收录结构化配件明细（可点上方「编辑模式」补充或前往 Google Drive 查看规则书）。</div>';
+
+  const sleevesHtml = sleeves.length
+    ? `<div style="margin-top:16px">
+        <div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:8px">牌套与卡牌尺寸对照${totalSleeves ? `（合计约 ${totalSleeves} 张）` : ''}</div>
+        <div class="bom-table-wrap"><table class="data-table">
+          <thead><tr><th>牌库 / 卡组</th><th>尺寸 (mm)</th><th>张数</th><th>牌套规格 / 来源</th></tr></thead>
+          <tbody>${sleeves.map((s) => `
+            <tr>
+              <td><strong>${esc(s.deck || '卡牌')}</strong></td>
+              <td style="white-space:nowrap">${esc(s.sizeMm || '—')}</td>
+              <td class="bom-qty">${esc(s.count || '—')}</td>
+              <td style="color:var(--ink-3)">${esc(s.note || '—')}</td>
+            </tr>`).join('')}</tbody>
+        </table></div>
+      </div>`
+    : '';
+
+  // Section 2: How to Play (Core flow + Mechanics + Icons Guide + Rulebooks + Videos)
+  const htp = g.howToPlay || null;
+  const icons = g.gameplayIcons || [];
   const rbs = g.rulebooks || [];
-  const clinks = g.customLinks || [];
-  return `
-    <div class="section-block">
-      <div class="section-title-row">
-        <h3 class="section-title">本地索引规则书（${rbs.length}）</h3>
-        ${g.gdriveFolderUrl ? `<a class="btn btn-sm btn-primary" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">打开 Google Drive 目录 ↗</a>` : ''}
-      </div>
-      ${rbs.length ? rbs.map((r) => `
-        <div class="list-card">
-          <div class="list-card-main">
-            <div class="list-card-title">${esc(r.name)}</div>
-            <div class="list-card-sub">${[r.ext?.toUpperCase(), r.pages ? `${r.pages} 页` : '', formatBytes(r.sizeBytes)].filter(Boolean).join(' · ')}</div>
-          </div>
-          ${r.driveUrl ? `<a class="btn btn-sm" href="${esc(r.driveUrl)}" target="_blank" rel="noopener">云盘查看</a>` : ''}
-        </div>`).join('') : '<div class="empty-state" style="padding:18px">暂无已索引的 PDF 规则书</div>'}
-    </div>
-    <div class="section-block">
-      <div class="section-title-row">
-        <h3 class="section-title">自定义资源链接（规则视频 / 勘误 / 翻译）</h3>
-        ${editable ? '<button id="addCustomLinkBtn" class="btn btn-sm" type="button">＋ 添加链接</button>' : ''}
-      </div>
-      <div id="customLinksWrap">
-        ${clinks.length ? clinks.map((l, idx) => editable ? `
-          <div class="dyn-row link" data-idx="${idx}">
-            <input placeholder="标题" value="${esc(l.title || '')}" data-lk="title">
-            <input placeholder="https://..." value="${esc(l.url || '')}" data-lk="url">
-            <button class="icon-btn" type="button" data-del-link="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
-          </div>` : `
+  const allTags = [
+    ...(g.jishi && g.jishi.mode ? [g.jishi.mode] : []),
+    ...(g.jishi && g.jishi.theme ? [g.jishi.theme] : []),
+    ...(g.jishi && g.jishi.tags ? g.jishi.tags : []),
+    ...(g.mechanics || []),
+    ...(g.categories || []),
+  ];
+  const uniqueTags = Array.from(new Set(allTags.filter(Boolean)));
+
+  const htpHtml = htp
+    ? `${htp.hook ? `<div class="hook-box">${esc(htp.hook)}</div>` : ''}
+       ${htp.coreFlow && htp.coreFlow.length ? `<ol class="flow-list">${htp.coreFlow.map((step, i) => `<li><span class="flow-num">${i + 1}</span><div>${esc(step)}</div></li>`).join('')}</ol>` : ''}
+       ${htp.commonMistakes && htp.commonMistakes.length ? `<div class="summary-quote"><strong>新手常见易错点：</strong><br>${htp.commonMistakes.map((m) => `• ${esc(m)}`).join('<br>')}</div>` : ''}
+       ${htp.videos && htp.videos.length ? `<div style="margin-bottom:14px"><div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:6px">精选教学视频</div><div class="resource-list">${htp.videos.map((v) => `
+         <div class="list-card">
+           <div><div class="list-card-title">[${esc(v.platform || v.lang)}] ${esc(v.title)}</div><div class="list-card-sub">${esc(v.creator || '')}</div></div>
+           <a class="btn btn-sm" href="${esc(v.url)}" target="_blank" rel="noopener">观看 ↗</a>
+         </div>`).join('')}</div></div>` : ''}`
+    : '';
+
+  const iconsHtml = icons.length
+    ? `<div style="margin-top:12px">
+        <div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:6px">核心行动、机制与规则图标详解（${icons.length} 项）</div>
+        <div class="icon-guide-grid">${icons.map((ic) => `
+          <div class="icon-guide-card">
+            <div class="icon-guide-top">
+              ${ic.symbol && ic.symbol !== ic.name ? `<span class="icon-sym">${esc(ic.symbol)}</span>` : ''}
+              <span class="icon-name">${esc(ic.name || ic.symbol || '')}</span>
+            </div>
+            <div class="icon-meaning">${esc(ic.meaning || '')}</div>
+            ${ic.ruleRef ? `<div class="icon-ref">出处：${esc(ic.ruleRef)}</div>` : ''}
+          </div>`).join('')}</div>
+      </div>`
+    : '';
+
+  const rulebooksHtml = rbs.length
+    ? `<div style="margin-top:14px">
+        <div style="font-size:13px;font-weight:600;color:var(--gold);margin-bottom:6px">规则书与帮助卡文档（${rbs.length} 份）</div>
+        <div class="resource-list">${rbs.map((r) => `
           <div class="list-card">
-            <div class="list-card-main">
-              <div class="list-card-title">${esc(l.title || l.url)}</div>
-              <div class="list-card-sub">${esc(l.url || '')}</div>
+            <div>
+              <div class="list-card-title">${esc(r.name)}</div>
+              <div class="list-card-sub">${[r.ext?.toUpperCase(), r.pages ? `${r.pages} 页` : '', formatBytes(r.sizeBytes)].filter(Boolean).join(' · ')}</div>
             </div>
-            ${l.url ? `<a class="btn btn-sm" href="${esc(l.url)}" target="_blank" rel="noopener">打开 ↗</a>` : ''}
-          </div>`).join('') : '<div class="empty-state" style="padding:14px">暂无自定义链接</div>'}
-      </div>
-    </div>
-    ${g.stickersCount || g.photoCount ? `
-      <div class="section-block">
-        <div class="coll-tags">
-          ${g.stickersCount ? `<span class="pill">贴条类文件：${g.stickersCount}</span>` : ''}
-          ${g.photoCount ? `<span class="pill">照片类文件：${g.photoCount}</span>` : ''}
-        </div>
-      </div>` : ''}
-  `;
-}
+            ${r.driveUrl ? `<a class="btn btn-sm" href="${esc(r.driveUrl)}" target="_blank" rel="noopener">打开 PDF ↗</a>` : ''}
+          </div>`).join('')}</div>
+      </div>`
+    : '';
 
-function bindRulesInputs(g, root) {
-  const addBtn = $('#addCustomLinkBtn', root);
-  if (addBtn) {
-    addBtn.addEventListener('click', () => {
-      g.customLinks.push({ title: '', url: '' });
-      renderDetailSubtab();
-    });
-  }
-  $$('.dyn-row.link', root).forEach((row) => {
-    const idx = Number(row.dataset.idx);
-    $$('[data-lk]', row).forEach((inp) => {
-      inp.addEventListener('input', () => { g.customLinks[idx][inp.dataset.lk] = inp.value; });
-    });
-  });
-  $$('[data-del-link]', root).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      g.customLinks.splice(Number(btn.dataset.delLink), 1);
-      renderDetailSubtab();
-    });
-  });
-}
-
-function renderPhysicalTab(g, editable) {
-  const d = editable ? '' : 'disabled';
-  const p = g.physical || {};
-  const sleeves = p.sleeveSpecs || [];
-  const comps = g.components || [];
-  const totalSleeves = sleeves.reduce((s, x) => s + (Number(x.count) || 0), 0);
-
-  return `
-    ${renderUnboxCallout(g)}
-    <div class="section-block">
-      <div class="section-title-row"><h3 class="section-title">盒规与收纳参数</h3></div>
-      <div class="form-grid">
-        <label class="field">
-          <span>盒尺寸（长×宽×高 mm）</span>
-          <input data-phy="boxDimsMm" value="${esc(p.boxDimsMm || '')}" placeholder="例如：295x295x70" ${d}>
-        </label>
-        <label class="field">
-          <span>重量（克 g）</span>
-          <input data-phy="weightGrams" type="number" min="0" value="${esc(p.weightGrams ?? '')}" placeholder="例如：1850" ${d}>
-        </label>
-        <label class="field span-2">
-          <span>收纳说明 / 内衬情况</span>
-          <textarea data-phy="storageNotes" rows="2" placeholder="是否适配 Kallax、是否 3D 打印收纳盒、分装袋方案…" ${d}>${esc(p.storageNotes || '')}</textarea>
-        </label>
-        <label class="field span-2">
-          <span>配件总览备注</span>
-          <textarea data-phy="componentSummary" rows="2" placeholder="例如：主版图×1，玩家板×4，木质米宝×40…" ${d}>${esc(p.componentSummary || '')}</textarea>
-        </label>
-      </div>
-    </div>
-
-    <div class="section-block">
-      <div class="section-title-row">
-        <h3 class="section-title">牌套规格（合计 ${totalSleeves} 张）</h3>
-        ${editable ? '<button id="addSleeveBtn" class="btn btn-sm" type="button">＋ 添加牌套</button>' : ''}
-      </div>
-      ${sleeves.length ? sleeves.map((s, idx) => editable ? `
-        <div class="dyn-row sleeve" data-sidx="${idx}">
-          <input placeholder="尺寸如 63.5×88" value="${esc(s.sizeMm || '')}" data-sk="sizeMm">
-          <input type="number" min="0" placeholder="张数" value="${esc(s.count ?? '')}" data-sk="count">
-          <input placeholder="备注 / 品牌" value="${esc(s.note || '')}" data-sk="note">
-          <button class="icon-btn" type="button" data-del-sleeve="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
-        </div>` : `
-        <div class="list-card">
-          <div class="list-card-main">
-            <div class="list-card-title">${esc(s.sizeMm || '未填尺寸')} mm × ${esc(s.count || 0)} 张</div>
-            ${s.note ? `<div class="list-card-sub">${esc(s.note)}</div>` : ''}
-          </div>
-        </div>`).join('') : '<div class="empty-state" style="padding:14px">暂无牌套规格记录</div>'}
-    </div>
-
-    <div class="section-block">
-      <div class="section-title-row">
-        <h3 class="section-title">物理配件清单（${comps.length}）</h3>
-        ${editable ? '<button id="addCompBtn" class="btn btn-sm" type="button">＋ 添加配件</button>' : ''}
-      </div>
-      ${comps.length ? comps.map((c, idx) => editable ? `
-        <div class="dyn-row comp" data-cidx="${idx}">
-          <input placeholder="配件名" value="${esc(c.name || '')}" data-ck="name">
-          <input type="number" min="0" placeholder="数量" value="${esc(c.count ?? '')}" data-ck="count">
-          <input placeholder="材质 / 颜色 / 说明" value="${esc(c.note || '')}" data-ck="note">
-          <button class="icon-btn" type="button" data-del-comp="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
-        </div>` : `
-        <div class="list-card">
-          <div class="list-card-main">
-            <div class="list-card-title">${esc(c.name || '未命名配件')} × ${esc(c.count || 0)}</div>
-            ${c.note ? `<div class="list-card-sub">${esc(c.note)}</div>` : ''}
-          </div>
-        </div>`).join('') : '<div class="empty-state" style="padding:14px">暂无物理配件明细</div>'}
-    </div>
-  `;
-}
-
-function bindPhysicalInputs(g, root) {
-  $$('[data-phy]', root).forEach((el) => {
-    el.addEventListener('input', () => {
-      const k = el.dataset.phy;
-      g.physical[k] = k === 'weightGrams' ? (el.value === '' ? null : Number(el.value)) : el.value;
-    });
-  });
-  const addS = $('#addSleeveBtn', root);
-  if (addS) addS.addEventListener('click', () => {
-    g.physical.sleeveSpecs = g.physical.sleeveSpecs || [];
-    g.physical.sleeveSpecs.push({ sizeMm: '', count: '', note: '' });
-    renderDetailSubtab();
-  });
-  $$('.dyn-row.sleeve', root).forEach((row) => {
-    const idx = Number(row.dataset.sidx);
-    $$('[data-sk]', row).forEach((inp) => {
-      inp.addEventListener('input', () => {
-        const k = inp.dataset.sk;
-        g.physical.sleeveSpecs[idx][k] = k === 'count' ? (inp.value === '' ? '' : Number(inp.value)) : inp.value;
-      });
-    });
-  });
-  $$('[data-del-sleeve]', root).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      g.physical.sleeveSpecs.splice(Number(btn.dataset.delSleeve), 1);
-      renderDetailSubtab();
-    });
-  });
-  const addC = $('#addCompBtn', root);
-  if (addC) addC.addEventListener('click', () => {
-    g.components = g.components || [];
-    g.components.push({ name: '', count: 1, note: '' });
-    renderDetailSubtab();
-  });
-  $$('.dyn-row.comp', root).forEach((row) => {
-    const idx = Number(row.dataset.cidx);
-    $$('[data-ck]', row).forEach((inp) => {
-      inp.addEventListener('input', () => {
-        const k = inp.dataset.ck;
-        g.components[idx][k] = k === 'count' ? (inp.value === '' ? '' : Number(inp.value)) : inp.value;
-      });
-    });
-  });
-  $$('[data-del-comp]', root).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      g.components.splice(Number(btn.dataset.delComp), 1);
-      renderDetailSubtab();
-    });
-  });
-}
-
-function renderCardsTab(g, editable) {
-  const tts = g.ttsData || { hasTts: false, mods: [] };
-  const models = g.models3d || [];
-  const gallery = g.gallery || [];
-
-  return `
-    <div class="section-block">
-      <div class="section-title-row">
-        <h3 class="section-title">TTS 模组与卡牌索引（${tts.modCount || 0} 个模组）</h3>
-        ${g.gdriveFolderUrl ? `<a class="btn btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">Drive 原件 ↗</a>` : ''}
-      </div>
-      ${tts.mods && tts.mods.length ? tts.mods.map((m) => `
-        <div class="list-card">
-          <div class="list-card-main">
-            <div class="list-card-title">${esc(m.saveName || m.modFolder)} ${m.language ? `<span class="pill">${esc(m.language)}</span>` : ''} ${m.extracted ? '<span class="pill phy">已切图</span>' : '<span class="pill">待切图</span>'}</div>
-            <div class="list-card-sub">
-              Workshop #${esc(m.workshopId)}
-              ${m.deckCount ? ` · ${m.deckCount} 牌组` : ''}
-              ${m.cardCount ? ` · ${m.cardCount} 张卡` : ''}
-              ${m.imageCount ? ` · ${m.imageCount} 素材图` : ''}
-            </div>
-            ${m.gdriveProcessedPath ? `<div class="list-card-sub">Drive 路径：${esc(m.gdriveProcessedPath)}</div>` : ''}
-          </div>
-          ${m.workshopId ? `<a class="btn btn-sm" href="https://steamcommunity.com/sharedfiles/filedetails/?id=${esc(m.workshopId)}" target="_blank" rel="noopener">Steam ↗</a>` : ''}
-        </div>`).join('') : '<div class="empty-state" style="padding:14px">暂未关联 TTS 模组数据</div>'}
-    </div>
-
-    <div class="section-block">
-      <div class="section-title-row">
-        <h3 class="section-title">3D 打印模型（${models.length}）</h3>
-        ${editable ? '<button id="addModelBtn" class="btn btn-sm" type="button">＋ 添加模型</button>' : ''}
-      </div>
-      ${models.length ? models.map((m, idx) => editable ? `
-        <div class="dyn-row model" data-midx="${idx}">
-          <input placeholder="模型名称" value="${esc(m.name || '')}" data-mk="name">
-          <input placeholder="Drive / 链接" value="${esc(m.driveUrl || '')}" data-mk="driveUrl">
-          <select data-mk="printStatus">
-            ${Object.entries(PRINT_STATUS_LABELS).map(([k, v]) => `<option value="${k}" ${m.printStatus === k ? 'selected' : ''}>${v}</option>`).join('')}
+  // Section 3: Personal Collection Info / Inline Editor
+  const personalHtml = state.editMode
+    ? `<div class="form-grid" id="personalEditForm">
+        <label class="field"><span>中文名</span><input data-f="zhName" value="${esc(g.zhName || g.name || '')}"></label>
+        <label class="field"><span>英文原名</span><input data-f="enName" value="${esc(g.enName || '')}"></label>
+        <label class="field"><span>分类架</span>
+          <select data-f="bucket">
+            ${BUCKETS.filter((b) => b.id !== 'other').map((b) => `<option value="${b.id}" ${normalizeBucket(g.bucket) === b.id ? 'selected' : ''}>${b.label}</option>`).join('')}
           </select>
-          <button class="icon-btn" type="button" data-del-model="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
-        </div>` : `
-        <div class="list-card">
-          <div class="list-card-main">
-            <div class="list-card-title">${esc(m.name)} <span class="pill m3d">${PRINT_STATUS_LABELS[m.printStatus] || '未打印'}</span></div>
-            <div class="list-card-sub">${esc([m.format?.toUpperCase(), m.notes].filter(Boolean).join(' · '))}</div>
-          </div>
-          ${m.driveUrl ? `<a class="btn btn-sm" href="${esc(m.driveUrl)}" target="_blank" rel="noopener">原件 ↗</a>` : ''}
-        </div>`).join('') : '<div class="empty-state" style="padding:14px">暂无 3D 模型记录</div>'}
+        </label>
+        <label class="field"><span>存放位置</span><input data-f="location" value="${esc(g.location || '')}" placeholder="客厅 / 卧室"></label>
+        <label class="field"><span>BGG ID</span><input data-f="bggId" type="number" min="0" value="${esc(g.bggId ?? '')}"></label>
+        <label class="field"><span>版本 / 语言</span><input data-f="edition" value="${esc(g.edition || '')}" placeholder="中文版 / 典藏版"></label>
+        <label class="field"><span>盒尺寸 (mm)</span><input data-phy="boxDimsMm" value="${esc(phy.boxDimsMm || '')}" placeholder="295×295×70"></label>
+        <label class="field"><span>重量 (g)</span><input data-phy="weightGrams" type="number" min="0" value="${esc(phy.weightGrams ?? '')}"></label>
+        <div class="span-2 check-row">
+          <label class="check-item"><input type="checkbox" data-c="sleeves" ${g.sleeves ? 'checked' : ''}> 已套牌套</label>
+          <label class="check-item"><input type="checkbox" data-c="organizer" ${g.organizer ? 'checked' : ''}> 有收纳内衬</label>
+          <label class="check-item"><input type="checkbox" data-c="upgrades" ${g.upgrades ? 'checked' : ''}> 有配件升级</label>
+        </div>
+        <label class="field span-2"><span>个人备注 / 开局提醒</span><textarea data-f="notes" rows="3">${esc(g.notes || '')}</textarea></label>
+        <div class="span-2 form-actions">
+          <button id="deleteGameBtn" class="btn btn-danger btn-sm" type="button">从桌游架移除</button>
+          <button id="saveGameBtn" class="btn btn-primary" type="button">保存修改</button>
+        </div>
+      </div>`
+    : `<div class="pill-row">
+        <span class="pill gold">状态：${esc(STATUS_LABELS[g.status] || '已收藏')}</span>
+        ${g.location ? `<span class="pill">存放位置：${esc(g.location)}</span>` : ''}
+        ${g.edition ? `<span class="pill">版本：${esc(g.edition)}</span>` : ''}
+        ${g.sleeves ? '<span class="pill ok">✓ 已套牌套</span>' : ''}
+        ${g.organizer ? '<span class="pill ok">✓ 有收纳内衬</span>' : ''}
+        ${g.upgrades ? '<span class="pill ok">✓ 有配件升级</span>' : ''}
+        ${phy.boxDimsMm ? `<span class="pill">盒规：${esc(phy.boxDimsMm)} mm</span>` : ''}
+        ${g.ttsData && g.ttsData.hasTts ? `<span class="pill accent">TTS 素材：${g.ttsData.totalCards ? `${g.ttsData.totalCards} 卡` : `${g.ttsData.modCount} 模组`}</span>` : ''}
+      </div>
+      ${g.notes ? `<div class="summary-quote" style="margin-top:12px;margin-bottom:0">${esc(g.notes)}</div>` : ''}`;
+
+  $('#detailPage').innerHTML = `
+    <div class="detail-nav-bar">
+      <div class="detail-nav-left">
+        <button id="backToShelfBtn" class="btn btn-sm" type="button">← 返回桌游架</button>
+        <span class="crumb-tag">${bm.label}</span>
+        ${g.location ? `<span class="crumb-tag">位置：${esc(g.location)}</span>` : ''}
+      </div>
+      <div class="detail-nav-right">
+        <button id="copyShareBtn" class="btn btn-ghost btn-sm" type="button">复制直达链接</button>
+        <button id="toggleDetailEditBtn" class="btn btn-ghost btn-sm ${state.editMode ? 'active-toggle' : ''}" type="button">${state.editMode ? '完成编辑' : '编辑信息'}</button>
+      </div>
     </div>
 
-    <div class="section-block">
-      <div class="section-title-row">
-        <h3 class="section-title">实拍 / 补充图集链接（${gallery.length}）</h3>
-        ${editable ? '<button id="addGalleryBtn" class="btn btn-sm" type="button">＋ 添加图片链接</button>' : ''}
-      </div>
-      ${gallery.length ? gallery.map((img, idx) => editable ? `
-        <div class="dyn-row link" data-gidx="${idx}">
-          <input placeholder="说明" value="${esc(img.caption || '')}" data-gk="caption">
-          <input placeholder="https://..." value="${esc(img.url || '')}" data-gk="url">
-          <button class="icon-btn" type="button" data-del-gallery="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
-        </div>` : `
-        <div class="list-card">
-          <div class="list-card-main">
-            <div class="list-card-title">${esc(img.caption || '图片')}</div>
-            <div class="list-card-sub">${esc(img.url || '')}</div>
+    <section class="hero-card">
+      <div class="hero-cover-wrap">${renderCoverImg(g)}</div>
+      <div class="hero-info">
+        <h1 class="hero-title">${esc(displayTitle(g))}</h1>
+        ${displayEn(g) ? `<div class="hero-en">${esc(displayEn(g))}${g.year ? ` (${g.year})` : ''}</div>` : (g.year ? `<div class="hero-en">${g.year}</div>` : '')}
+        ${(designers || publishers) ? `<div class="hero-credits">${designers ? `<span>设计师：<strong>${esc(designers)}</strong></span>` : ''}${publishers ? `<span>出版商：${esc(publishers)}</span>` : ''}</div>` : ''}
+        <div class="hero-actions">${actionBtns.join('')}</div>
+
+        <div class="score-grid">
+          <div class="score-box">
+            <div class="score-label">BGG 总榜排名</div>
+            <div class="score-val gold">${g.rank ? `#${g.rank}` : '未入榜'}</div>
+            <div class="score-sub">${g.rankBucket || (g.bggId ? `BGG #${g.bggId}` : 'BGG 未收录')}</div>
           </div>
-          ${img.url ? `<a class="btn btn-sm" href="${esc(img.url)}" target="_blank" rel="noopener">查看 ↗</a>` : ''}
-        </div>`).join('') : '<div class="empty-state" style="padding:14px">暂无补充图集（后续可同步 R2 或 Drive 图片直链）</div>'}
+          <div class="score-box">
+            <div class="score-label">BGG 评分</div>
+            <div class="score-val ok">${rating > 0 ? rating.toFixed(2) : '—'}</div>
+            <div class="score-sub">${users > 0 ? `${formatInt(users)} 人评${bayes > 0 ? ` · 贝叶斯 ${bayes.toFixed(2)}` : ''}` : '暂无足够评分'}</div>
+          </div>
+          <div class="score-box">
+            <div class="score-label">重度 / 难度</div>
+            <div class="score-val">${g.weight ? `${Number(g.weight).toFixed(2)} / 5` : (DIFF_LABELS[g.difficulty] || '—')}</div>
+            <div class="score-sub">${[DIFF_LABELS[g.difficulty], g.jishi && g.jishi.diff ? `集石重度 ${g.jishi.diff}` : ''].filter(Boolean).join(' · ') || '策略复杂度'}</div>
+          </div>
+          <div class="score-box">
+            <div class="score-label">人数 / 年龄</div>
+            <div class="score-val">${esc(playersTxt)}</div>
+            <div class="score-sub">${esc(bestTxt || '适合聚会/开桌')}</div>
+          </div>
+          <div class="score-box">
+            <div class="score-label">游玩时长</div>
+            <div class="score-val">${esc(timeTxt)}</div>
+            <div class="score-sub">${esc((g.jishi && g.jishi.mode) || bm.label)}</div>
+          </div>
+          <div class="score-box">
+            <div class="score-label">集石排名</div>
+            <div class="score-val">${esc(jrank)}</div>
+            <div class="score-sub">${esc(g.location ? `存放于 ${g.location}` : (STATUS_LABELS[g.status] || '已收录'))}</div>
+          </div>
+        </div>
+
+        ${subRanks.length ? `<div class="subrank-row">${subRanks.map((sr) => `<span class="pill gold">${esc(sr.label)} #${sr.rank}</span>`).join('')}</div>` : ''}
+      </div>
+    </section>
+
+    <div class="detail-sections">
+      <!-- 内容物：配件清单 & 牌套 -->
+      <section class="panel-card">
+        <div class="panel-head">
+          <h2>游戏包含什么内容</h2>
+          <span>${bom.length ? `已收录 ${bom.length} 大类配件` : '配件概览'}${sleeves.length ? ` · ${sleeves.length} 种牌套规格` : ''}</span>
+        </div>
+        ${unbox ? `<div class="unbox-banner">
+          <div>
+            <strong>支持 3D 开盒摆桌查看每一张牌与每一枚指示物</strong>
+            <span>已高清实切 ${unbox.cards_count} 张卡 · ${unbox.boards_count} 块精准去边版图 · ${unbox.tokens_count} 枚实物外形指示物（支持单卡 3D 翻转）</span>
+          </div>
+          <a class="btn btn-gold" href="${esc(unbox.url)}">立即开盒摆桌 →</a>
+        </div>` : ''}
+        ${phy.componentSummary && !/^https?:\/\//i.test(phy.componentSummary.trim()) ? `<div class="summary-quote">${esc(phy.componentSummary)}</div>` : ''}
+        ${bomTableHtml}
+        ${sleevesHtml}
+      </section>
+
+      <!-- 怎么玩：流程、机制、核心图标详解、规则书 -->
+      <section class="panel-card">
+        <div class="panel-head">
+          <h2>怎么玩 · 核心机制与规则指南</h2>
+          <span>${uniqueTags.length ? `${uniqueTags.length} 项机制/题材标签` : ''}${icons.length ? ` · ${icons.length} 条规则图标详解` : ''}</span>
+        </div>
+        ${htpHtml}
+        ${uniqueTags.length ? `<div class="pill-row" style="margin-bottom:10px">${uniqueTags.map((t) => `<span class="pill">${esc(t)}</span>`).join('')}</div>` : ''}
+        ${iconsHtml}
+        ${rulebooksHtml}
+        ${(!htpHtml && !uniqueTags.length && !iconsHtml && !rulebooksHtml) ? '<div class="empty-state" style="padding:18px">暂未收录玩法详录，可直接点击上方 BGG / 集石 / Google Drive 查看规则。</div>' : ''}
+      </section>
+
+      <!-- 个人收藏与编辑 -->
+      <section class="panel-card">
+        <div class="panel-head">
+          <h2>我的收藏与个人备注</h2>
+          <span>${state.editMode ? '修改直接保存在本地浏览器，无需登录' : '点击右上角「编辑信息」可随时修改'}</span>
+        </div>
+        ${personalHtml}
+      </section>
     </div>
   `;
-}
 
-function bindCardsInputs(g, root) {
-  const addM = $('#addModelBtn', root);
-  if (addM) addM.addEventListener('click', () => {
-    g.models3d.push({ name: '', format: 'stl', previewUrl: '', driveUrl: g.gdriveFolderUrl || '', printStatus: 'unprinted', notes: '' });
-    renderDetailSubtab();
+  $('#backToShelfBtn').addEventListener('click', () => closeDetail());
+  $('#copyShareBtn').addEventListener('click', async () => {
+    const url = getGameShareUrl(g);
+    try { await navigator.clipboard.writeText(url); } catch {
+      const ta = document.createElement('textarea');
+      ta.value = url; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    showToast(`已复制直达链接：${url}`);
   });
-  $$('.dyn-row.model', root).forEach((row) => {
-    const idx = Number(row.dataset.midx);
-    $$('[data-mk]', row).forEach((el) => {
-      el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
-        g.models3d[idx][el.dataset.mk] = el.value;
+  $('#toggleDetailEditBtn').addEventListener('click', () => {
+    state.editMode = !state.editMode;
+    renderAll();
+  });
+
+  if (state.editMode) {
+    const form = $('#personalEditForm');
+    $$('[data-f]', form).forEach((el) => {
+      el.addEventListener('input', () => {
+        const k = el.dataset.f;
+        if (k === 'bggId') g[k] = Number(el.value) > 0 ? Number(el.value) : null;
+        else g[k] = el.value;
+        if (k === 'zhName' && el.value.trim()) g.name = el.value.trim();
       });
     });
-  });
-  $$('[data-del-model]', root).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      g.models3d.splice(Number(btn.dataset.delModel), 1);
-      renderDetailSubtab();
+    $$('[data-phy]', form).forEach((el) => {
+      el.addEventListener('input', () => {
+        const k = el.dataset.phy;
+        g.physical[k] = k === 'weightGrams' ? (el.value === '' ? null : Number(el.value)) : el.value;
+      });
     });
-  });
-
-  const addG = $('#addGalleryBtn', root);
-  if (addG) addG.addEventListener('click', () => {
-    g.gallery.push({ caption: '', url: '' });
-    renderDetailSubtab();
-  });
-  $$('.dyn-row.link[data-gidx]', root).forEach((row) => {
-    const idx = Number(row.dataset.gidx);
-    $$('[data-gk]', row).forEach((el) => {
-      el.addEventListener('input', () => { g.gallery[idx][el.dataset.gk] = el.value; });
+    $$('[data-c]', form).forEach((el) => {
+      el.addEventListener('change', () => { g[el.dataset.c] = el.checked; });
     });
-  });
-  $$('[data-del-gallery]', root).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      g.gallery.splice(Number(btn.dataset.delGallery), 1);
-      renderDetailSubtab();
+    $('#saveGameBtn').addEventListener('click', () => {
+      g.bucket = normalizeBucket(g.bucket);
+      g.updatedAt = new Date().toISOString();
+      saveOverride(g.docId, g);
+      const idx = state.games.findIndex((x) => x.docId === g.docId);
+      if (idx >= 0) state.games[idx] = clone(g);
+      renderLocationOptions();
+      renderAll();
+      showToast('已保存修改');
     });
-  });
-}
-
-/* ─── Save / Create / Delete ─── */
-async function saveCurrentDraft() {
-  if (!isAdmin() || !state.selectedDraft) return;
-  const g = state.selectedDraft;
-  g.private = Boolean(g.private);
-  g.bucket = normalizeBucket(g.bucket);
-  g.updatedAt = new Date().toISOString();
-  g.physical.sleeveSpecs = (g.physical.sleeveSpecs || []).filter((s) => s.sizeMm || s.count || s.note);
-  g.components = (g.components || []).filter((c) => c.name || c.note);
-  g.customLinks = (g.customLinks || []).filter((l) => l.title || l.url);
-  g.models3d = (g.models3d || []).filter((m) => m.name || m.driveUrl);
-  g.gallery = (g.gallery || []).filter((x) => x.caption || x.url);
-
-  const btn = $('#saveGameBtn');
-  const st = $('#saveStatus');
-  btn.disabled = true;
-  st.textContent = '保存中…';
-
-  try {
-    if (state.mode === 'firestore' && state.fb) {
-      const { db, fsMod } = state.fb;
-      await fsMod.setDoc(fsMod.doc(db, 'games', g.docId), g, { merge: true });
-    } else {
-      savePreviewOverride(g.docId, g);
-    }
-    const idx = state.games.findIndex((x) => x.docId === g.docId);
-    if (idx >= 0) state.games[idx] = clone(g);
-    else state.games.unshift(clone(g));
-
-    $('#detailTitle').textContent = displayTitle(g);
-    $('#detailSubtitle').textContent = displaySubtitle(g);
-    st.textContent = '已保存';
-    renderAll();
-    showToast(state.mode === 'firestore' ? '已保存到 Firestore' : '已保存到本地预览');
-  } catch (err) {
-    console.error('save failed:', err);
-    st.textContent = '保存失败';
-    showToast(`保存失败：${err.message}`, 4000);
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function deleteCurrentGame() {
-  if (!isAdmin() || !state.selectedDraft) return;
-  const g = state.selectedDraft;
-  if (!confirm(`确定删除「${displayTitle(g)}」？`)) return;
-  try {
-    if (state.mode === 'firestore' && state.fb) {
-      const { db, fsMod } = state.fb;
-      await fsMod.deleteDoc(fsMod.doc(db, 'games', g.docId));
-    } else {
-      addPreviewDeleted(g.docId);
-    }
-    state.games = state.games.filter((x) => x.docId !== g.docId);
-    closeDetail();
-    renderAll();
-    showToast('已删除');
-  } catch (err) {
-    showToast(`删除失败：${err.message}`, 4000);
-  }
-}
-
-async function handleAddSubmit(ev) {
-  ev.preventDefault();
-  if (!isAdmin()) return;
-  const fd = new FormData(ev.target);
-  const name = String(fd.get('name') || '').trim();
-  if (!name) return;
-  const bggId = Number(fd.get('bggId') || 0) || 0;
-  const docId = bggId > 0 ? `bgg-${bggId}` : `manual-${Date.now()}`;
-  const newGame = {
-    docId,
-    key: bggId > 0 ? `bgg:${bggId}` : `manual:${Date.now()}`,
-    bggId,
-    name,
-    zhName: name,
-    enName: String(fd.get('enName') || '').trim(),
-    year: Number(fd.get('year') || 0) || null,
-    status: String(fd.get('status') || 'own'),
-    quantity: fd.get('status') === 'own' ? 1 : 0,
-    location: String(fd.get('location') || '').trim(),
-    locations: fd.get('location') ? [String(fd.get('location')).trim()] : [],
-    edition: '',
-    notes: String(fd.get('notes') || '').trim(),
-    sleeves: false,
-    organizer: false,
-    upgrades: false,
-    expansions: [],
-    tags: [],
-    private: false,
-    manual: true,
-    coverUrl: '',
-    bucket: String(fd.get('bucket') || 'other'),
-    difficulty: String(fd.get('difficulty') || 'medium'),
-    rank: null,
-    rankBucket: '',
-    playerRange: '',
-    categories: [],
-    mechanics: [],
-    rulebooks: [],
-    customLinks: [],
-    ttsData: { hasTts: false, modCount: 0, extractedCount: 0, totalDecks: 0, totalCards: 0, totalImages: 0, mods: [] },
-    physical: { boxDimsMm: '', weightGrams: null, sleeveSpecs: [], storageNotes: '', componentSummary: '' },
-    components: [],
-    models3d: [],
-    gallery: [],
-    updatedAt: new Date().toISOString(),
-  };
-
-  try {
-    if (state.mode === 'firestore' && state.fb) {
-      const { db, fsMod } = state.fb;
-      await fsMod.setDoc(fsMod.doc(db, 'games', docId), newGame, { merge: true });
-    } else {
-      savePreviewOverride(docId, newGame);
-    }
-    const existing = state.games.findIndex((x) => x.docId === docId);
-    if (existing >= 0) state.games[existing] = newGame;
-    else state.games.unshift(newGame);
-
-    ev.target.reset();
-    $('#addOverlay').hidden = true;
-    renderAll();
-    openDetail(docId, 'overview');
-    showToast('已创建新桌游');
-  } catch (err) {
-    showToast(`创建失败：${err.message}`, 4000);
+    $('#deleteGameBtn').addEventListener('click', () => {
+      if (!confirm(`确定从桌游架移除「${displayTitle(g)}」？`)) return;
+      markDeleted(g.docId);
+      state.games = state.games.filter((x) => x.docId !== g.docId);
+      closeDetail();
+      renderAll();
+      showToast('已移除');
+    });
   }
 }
 
 /* ─── Events ─── */
 function bindEvents() {
+  $('#brandHomeLink').addEventListener('click', (e) => {
+    e.preventDefault();
+    if (state.activeView === 'detail') closeDetail();
+    setActiveView('shelf');
+    state.activeBucket = 'all';
+    renderShelf();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
   $$('.tab[data-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.activeView = btn.dataset.view;
-      $$('.tab[data-view]').forEach((t) => {
-        const on = t === btn;
-        t.classList.toggle('active', on);
-        t.setAttribute('aria-selected', on ? 'true' : 'false');
-      });
-      $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${state.activeView}`));
+      const target = btn.dataset.view;
+      if (state.activeView === 'detail' && extractGameTokenFromUrl()) {
+        history.pushState({}, '', '/');
+      }
+      state.selectedId = null;
+      state.selectedDraft = null;
+      setActiveView(target);
+      renderAll();
     });
   });
 
@@ -1479,6 +862,7 @@ function bindEvents() {
     state.filters.q = e.target.value;
     renderAll();
   });
+
   const filterMap = {
     '#filterPlayers': 'players',
     '#filterDiff': 'diff',
@@ -1492,6 +876,12 @@ function bindEvents() {
       renderAll();
     });
   }
+
+  $('#sortSelect').addEventListener('change', (e) => {
+    state.sortBy = e.target.value;
+    renderAll();
+  });
+
   $('#clearFiltersBtn').addEventListener('click', () => {
     state.filters = { q: '', players: '', diff: '', rank: '', location: '', data: '' };
     $('#searchInput').value = '';
@@ -1499,95 +889,69 @@ function bindEvents() {
     renderAll();
   });
 
-  $('#sortSelect').addEventListener('change', (e) => {
-    state.sortBy = e.target.value;
-    renderCollection();
+  $('#editModeBtn').addEventListener('click', () => {
+    state.editMode = !state.editMode;
+    renderAll();
+    showToast(state.editMode ? '已开启编辑模式（修改保存在本地浏览器）' : '已退出编辑模式');
   });
-
-  $('#authBtn').addEventListener('click', async () => {
-    if (state.mode === 'firestore' && state.fb) {
-      const { auth, authMod } = state.fb;
-      try {
-        if (state.user) {
-          await authMod.signOut(auth);
-          showToast('已退出登录');
-        } else {
-          const provider = new authMod.GoogleAuthProvider();
-          await authMod.signInWithPopup(auth, provider);
-          showToast('登录成功');
-        }
-      } catch (err) {
-        showToast(`登录操作失败：${err.message}`, 4000);
-      }
-    } else {
-      state.previewAdmin = !state.previewAdmin;
-      localStorage.setItem(LOCAL_ADMIN_KEY, state.previewAdmin ? '1' : '0');
-      renderAll();
-      if (state.selectedDraft) renderDetailSubtab();
-      $('#detailFooter').hidden = !isAdmin();
-      showToast(state.previewAdmin ? '已开启本地试编辑（暂存浏览器）' : '已切换为只读浏览');
-    }
-  });
-
-  $('#closeDetailBtn').addEventListener('click', () => closeDetail());
-  const copyBtn = $('#copyDetailLinkBtn');
-  if (copyBtn) {
-    copyBtn.addEventListener('click', async () => {
-      if (!state.selectedDraft) return;
-      const shareUrl = getGameShareUrl(state.selectedDraft);
-      try {
-        await navigator.clipboard.writeText(shareUrl);
-        showToast(`已复制直达链接：${shareUrl}`);
-      } catch {
-        const ta = document.createElement('textarea');
-        ta.value = shareUrl;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-        showToast(`已复制直达链接：${shareUrl}`);
-      }
-    });
-  }
-  $('#detailOverlay').addEventListener('click', (e) => {
-    if (e.target.id === 'detailOverlay') closeDetail();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (!$('#detailOverlay').hidden) closeDetail();
-    else if (!$('#addOverlay').hidden) $('#addOverlay').hidden = true;
-  });
-  window.addEventListener('popstate', () => openGameFromUrl());
-  $$('.subtab').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.selectedSubtab = btn.dataset.subtab;
-      renderDetailSubtab();
-    });
-  });
-  $('#saveGameBtn').addEventListener('click', saveCurrentDraft);
-  $('#deleteGameBtn').addEventListener('click', deleteCurrentGame);
-
-  $('#addGameBtn').addEventListener('click', () => { $('#addOverlay').hidden = false; });
-  $('#closeAddBtn').addEventListener('click', () => { $('#addOverlay').hidden = true; });
-  $('#cancelAddBtn').addEventListener('click', () => { $('#addOverlay').hidden = true; });
-  $('#addOverlay').addEventListener('click', (e) => {
-    if (e.target.id === 'addOverlay') $('#addOverlay').hidden = true;
-  });
-  $('#addForm').addEventListener('submit', handleAddSubmit);
 
   $('#exportJsonBtn').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(state.games, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `gosoviet-tablegame-export-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `gosoviet-tablegame-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   });
 
-  window.addEventListener('resize', () => {
-    if (state.activeView === 'shelf') renderShelf();
+  // Add Game Modal
+  $('#addGameBtn').addEventListener('click', () => { $('#addOverlay').hidden = false; });
+  $('#closeAddBtn').addEventListener('click', () => { $('#addOverlay').hidden = true; });
+  $('#cancelAddBtn').addEventListener('click', () => { $('#addOverlay').hidden = true; });
+  $('#addOverlay').addEventListener('click', (e) => { if (e.target.id === 'addOverlay') $('#addOverlay').hidden = true; });
+  $('#addForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get('name') || '').trim();
+    if (!name) return;
+    const bggId = Number(fd.get('bggId')) || null;
+    const docId = bggId ? `bgg-${bggId}` : `custom-${Date.now()}`;
+    const rec = {
+      docId,
+      bggId,
+      name,
+      zhName: name,
+      enName: String(fd.get('enName') || '').trim(),
+      year: Number(fd.get('year')) || null,
+      bucket: normalizeBucket(String(fd.get('bucket') || 'euro')),
+      difficulty: String(fd.get('difficulty') || 'medium'),
+      status: String(fd.get('status') || 'own'),
+      location: String(fd.get('location') || '').trim(),
+      notes: String(fd.get('notes') || '').trim(),
+      components: [],
+      gameplayIcons: [],
+      rulebooks: [],
+      physical: { boxDimsMm: '', weightGrams: null, sleeveSpecs: [], storageNotes: '', componentSummary: '' },
+      updatedAt: new Date().toISOString(),
+    };
+    saveOverride(docId, rec);
+    state.games.unshift(rec);
+    e.target.reset();
+    $('#addOverlay').hidden = true;
+    renderLocationOptions();
+    renderAll();
+    openDetail(docId);
+    showToast(`已入架「${name}」`);
   });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('#addOverlay').hidden) $('#addOverlay').hidden = true;
+    else if (state.activeView === 'detail') closeDetail();
+  });
+
+  window.addEventListener('popstate', () => syncRouteFromUrl());
 }
 
 init();
