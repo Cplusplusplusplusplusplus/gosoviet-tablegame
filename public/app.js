@@ -14,7 +14,7 @@ const STATUS_LABELS = { own: '已拥有', want: '想玩/想买', '': '收藏中'
 const ROLE_LABELS = { base: '基础版', expansion: '扩展包', variant: '衍生·换皮' };
 const LOCAL_OVERRIDE_KEY = 'gosoviet_personal_overrides_v2';
 const LOCAL_DELETED_KEY = 'gosoviet_personal_deleted_v2';
-const LONG_PRESS_MS = 260;
+const LONG_PRESS_MS = 420;
 
 const state = {
   games: [],
@@ -26,6 +26,9 @@ const state = {
   activeView: 'shelf', // 'shelf' | 'collection' | 'detail'
   prevListView: 'shelf',
   activeWallIdx: 0,
+  roomAngle: 0,         // Continuous float angle in degrees (Wall i sits at i * 72°)
+  targetAngle: 0,       // Spring target angle for smooth animation / inertia snap
+  animRaf: null,
   wallScrollPos: [0, 0, 0, 0, 0],
   editMode: false,
   filters: { q: '', players: '', diff: '', rank: '', location: '', data: '' },
@@ -339,11 +342,52 @@ function renderAll() {
 }
 
 /* =========================================================================
-   LEVEL 0: PENTAGON BOOKCASE ROOM (Game Families)
+   LEVEL 0: CONTINUOUS 3D PENTAGON BOOKCASE ROOM (Game Families)
    ========================================================================= */
-function relOffset(wallIdx, activeIdx) { return ((wallIdx - activeIdx + 7) % 5) - 2; }
-function rotatePentagon(delta) { state.activeWallIdx = (state.activeWallIdx + delta + 5) % 5; updatePentagonTransforms(); }
-function jumpToWall(idx) { state.activeWallIdx = ((idx % 5) + 5) % 5; updatePentagonTransforms(); }
+function wrap180(deg) {
+  return ((((deg + 180) % 360) + 360) % 360) - 180;
+}
+
+function nearestWallIdxFromAngle(angleDeg) {
+  const norm = (((angleDeg % 360) + 360) % 360);
+  return Math.round(norm / 72) % 5;
+}
+
+function stopAngleAnim() {
+  if (state.animRaf) {
+    cancelAnimationFrame(state.animRaf);
+    state.animRaf = null;
+  }
+}
+
+function animateToAngle(targetDeg) {
+  state.targetAngle = targetDeg;
+  stopAngleAnim();
+  const step = () => {
+    const diff = state.targetAngle - state.roomAngle;
+    if (Math.abs(diff) < 0.08) {
+      state.roomAngle = state.targetAngle;
+      applyContinuousPentagonLayout();
+      state.animRaf = null;
+      return;
+    }
+    state.roomAngle += diff * 0.16;
+    applyContinuousPentagonLayout();
+    state.animRaf = requestAnimationFrame(step);
+  };
+  state.animRaf = requestAnimationFrame(step);
+}
+
+function rotatePentagon(deltaSteps) {
+  const baseSnap = Math.round(state.targetAngle / 72) * 72;
+  animateToAngle(baseSnap + deltaSteps * 72);
+}
+
+function jumpToWall(idx) {
+  const desired = ((idx % 5) + 5) % 5 * 72;
+  const delta = wrap180(desired - state.roomAngle);
+  animateToAngle(state.roomAngle + delta);
+}
 
 function renderPentagonCompass() {
   const cx = 24, cy = 24, r = 19;
@@ -352,7 +396,7 @@ function renderPentagonCompass() {
     const ang = ((-126 + i * 72) * Math.PI) / 180;
     verts.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
   }
-  const activeMidAng = ((-90 + state.activeWallIdx * 72) * Math.PI) / 180;
+  const activeMidAng = ((-90 + state.roomAngle) * Math.PI) / 180;
   const p1 = `${(cx + 16 * Math.cos(activeMidAng - 0.44)).toFixed(1)},${(cy + 16 * Math.sin(activeMidAng - 0.44)).toFixed(1)}`;
   const p2 = `${(cx + 16 * Math.cos(activeMidAng + 0.44)).toFixed(1)},${(cy + 16 * Math.sin(activeMidAng + 0.44)).toFixed(1)}`;
 
@@ -361,24 +405,58 @@ function renderPentagonCompass() {
     return `<line class="compass-edge ${isAct ? 'active' : ''}" data-wall-idx="${i}" x1="${v1[0].toFixed(1)}" y1="${v1[1].toFixed(1)}" x2="${v2[0].toFixed(1)}" y2="${v2[1].toFixed(1)}" stroke="${w.color}" stroke-width="${isAct ? 4.5 : 2.6}" stroke-linecap="round"><title>${w.label}</title></line>`;
   }).join('');
 
-  $('#pentagonCompass').innerHTML = `<svg viewBox="0 0 48 48"><polygon points="${cx},${cy} ${p1} ${p2}" fill="rgba(226,188,110,0.22)" />${edgesHtml}<circle cx="${cx}" cy="${cy}" r="3.2" fill="#e2bc6e" stroke="#14100c" stroke-width="1.2" /></svg>`;
+  $('#pentagonCompass').innerHTML = `<svg viewBox="0 0 48 48"><polygon points="${cx},${cy} ${p1} ${p2}" fill="rgba(226,188,110,0.25)" />${edgesHtml}<circle cx="${cx}" cy="${cy}" r="3.2" fill="#e2bc6e" stroke="#14100c" stroke-width="1.2" /></svg>`;
   $$('.compass-edge', $('#pentagonCompass')).forEach((el) => el.addEventListener('click', () => jumpToWall(Number(el.dataset.wallIdx))));
 }
 
-function updatePentagonTransforms() {
-  $$('.pentagon-wall', $('#pentagonStage')).forEach((el) => {
-    el.dataset.rel = String(relOffset(Number(el.dataset.wallIdx), state.activeWallIdx));
-    el.style.removeProperty('--swipe-x');
-    el.style.removeProperty('--swipe-deg');
-    el.classList.remove('is-swiping');
+function applyContinuousPentagonLayout() {
+  const stage = $('#pentagonStage');
+  const walls = $$('.pentagon-wall', stage);
+  const nearest = nearestWallIdxFromAngle(state.roomAngle);
+  const wallChanged = nearest !== state.activeWallIdx;
+  state.activeWallIdx = nearest;
+
+  const firstWall = walls[0];
+  const wallW = firstWall ? firstWall.offsetWidth : 900;
+  const radiusX = wallW * 0.78;
+  const radiusZ = 340;
+
+  walls.forEach((el) => {
+    const idx = Number(el.dataset.wallIdx);
+    const theta = wrap180(idx * 72 - state.roomAngle); // continuous degrees in [-180, 180]
+    const rad = (theta * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+
+    const tx = sin * radiusX;
+    const tz = (cos - 1) * radiusZ;
+    const rotY = -theta * 0.65;
+    const scale = 0.74 + 0.26 * Math.max(0, cos);
+    const opacity = Math.max(0, Math.min(1, (cos + 0.36) / 0.72));
+    const bright = 0.45 + 0.55 * Math.max(0, cos);
+    const zIdx = Math.round(100 + cos * 50);
+
+    el.style.transform = `translate3d(${tx.toFixed(1)}px, 0px, ${tz.toFixed(1)}px) rotateY(${rotY.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+    el.style.opacity = opacity.toFixed(3);
+    el.style.filter = `brightness(${bright.toFixed(3)})`;
+    el.style.zIndex = String(zIdx);
+    el.style.pointerEvents = opacity > 0.08 ? 'auto' : 'none';
+
+    const isFront = Math.abs(theta) < 24;
+    el.dataset.rel = isFront ? '0' : (theta < 0 ? '-1' : '1');
+    el.classList.toggle('is-side-wall', !isFront);
   });
-  $$('.bucket-pill', $('#shelfBucketBar')).forEach((btn) => {
-    const on = Number(btn.dataset.wallIdx) === state.activeWallIdx;
-    btn.classList.toggle('active', on);
-    btn.setAttribute('aria-selected', on ? 'true' : 'false');
-  });
-  $('#prevWallLabel').textContent = PENTAGON_WALLS[(state.activeWallIdx + 4) % 5].short;
-  $('#nextWallLabel').textContent = PENTAGON_WALLS[(state.activeWallIdx + 1) % 5].short;
+
+  if (wallChanged || !applyContinuousPentagonLayout._hudInit) {
+    applyContinuousPentagonLayout._hudInit = true;
+    $$('.bucket-pill', $('#shelfBucketBar')).forEach((btn) => {
+      const on = Number(btn.dataset.wallIdx) === state.activeWallIdx;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $('#prevWallLabel').textContent = PENTAGON_WALLS[(state.activeWallIdx + 4) % 5].short;
+    $('#nextWallLabel').textContent = PENTAGON_WALLS[(state.activeWallIdx + 1) % 5].short;
+  }
   renderPentagonCompass();
 }
 
@@ -391,7 +469,11 @@ function renderPentagonRoom() {
   const curWall = PENTAGON_WALLS[state.activeWallIdx];
   if ((byBucket.get(curWall.id) || []).length === 0 && families.length > 0) {
     const first = PENTAGON_WALLS.findIndex((w) => (byBucket.get(w.id) || []).length > 0);
-    if (first >= 0) state.activeWallIdx = first;
+    if (first >= 0) {
+      state.activeWallIdx = first;
+      state.roomAngle = first * 72;
+      state.targetAngle = first * 72;
+    }
   }
 
   const pillBar = $('#shelfBucketBar');
@@ -413,7 +495,6 @@ function renderPentagonRoom() {
   const stage = $('#pentagonStage');
   stage.innerHTML = PENTAGON_WALLS.map((w, idx) => {
     const list = byBucket.get(w.id) || [];
-    const rel = relOffset(idx, state.activeWallIdx);
     const tilesHtml = list.length
       ? list.map((fam) => {
           const g = fam.lead;
@@ -439,7 +520,7 @@ function renderPentagonRoom() {
         }).join('')
       : '<div class="empty-state">本架暂无匹配游戏</div>';
 
-    return `<section class="pentagon-wall" data-wall-idx="${idx}" data-rel="${rel}" style="--wall-color:${w.color}">
+    return `<section class="pentagon-wall" data-wall-idx="${idx}" style="--wall-color:${w.color}">
       <div class="wall-cornice">
         <div class="wall-title-group">
           <div class="wall-badge"><span class="wall-badge-dot"></span><span>${w.label}书架</span></div>
@@ -455,19 +536,31 @@ function renderPentagonRoom() {
     const idx = Number(wallEl.dataset.wallIdx);
     const scroller = $('.wall-scroll-body', wallEl);
     if (scroller) scroller.scrollTop = state.wallScrollPos[idx] || 0;
-    wallEl.addEventListener('click', (e) => {
-      const rel = Number(wallEl.dataset.rel);
-      if (rel === -1) { e.stopPropagation(); rotatePentagon(-1); }
-      else if (rel === 1) { e.stopPropagation(); rotatePentagon(1); }
-    });
   });
 
-  $$('.box-tile', stage).forEach((tile) => bindBoxTileGestures(tile));
-  updatePentagonTransforms();
+  $$('.box-tile', stage).forEach((tile) => bindBoxTileKeyboard(tile));
+  applyContinuousPentagonLayout._hudInit = false;
+  applyContinuousPentagonLayout();
 }
 
-/* ─── Dual Gestures (Short Click Quick Card / Long-Press Drag to Table / Swipe Room) ─── */
-const gesture = { mode: 'idle', pointerId: null, startX: 0, startY: 0, lastX: 0, lastY: 0, tileEl: null, docId: null, holdTimer: null, pressAnimTimer: null, overDropZone: false };
+/* ─── Unified Drag-Anywhere Continuous Pan + Short Click + Long-Press Drag Engine ─── */
+const gesture = {
+  mode: 'idle', // 'idle' | 'pending-box' | 'pending-room' | 'dragging-box' | 'swiping-room'
+  pointerId: null,
+  startX: 0,
+  startY: 0,
+  lastX: 0,
+  lastY: 0,
+  lastT: 0,
+  startAngle: 0,
+  velDegPerMs: 0,
+  tileEl: null,
+  sideWallIdx: null,
+  docId: null,
+  holdTimer: null,
+  pressAnimTimer: null,
+  overDropZone: false,
+};
 
 function clearGestureTimers() { clearTimeout(gesture.holdTimer); clearTimeout(gesture.pressAnimTimer); gesture.holdTimer = null; gesture.pressAnimTimer = null; }
 
@@ -500,25 +593,14 @@ function cleanupBoxDrag() {
   clearGestureTimers();
   if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing', 'is-lifted');
   document.body.classList.remove('is-dragging-box');
+  $('#pentagonRoom').classList.remove('is-panning');
   $('#dragGhost').hidden = true;
   $('#tableDropZone').hidden = true;
   $('#tableDropZone').classList.remove('is-hot');
-  gesture.mode = 'idle'; gesture.pointerId = null; gesture.tileEl = null; gesture.docId = null; gesture.overDropZone = false;
+  gesture.mode = 'idle'; gesture.pointerId = null; gesture.tileEl = null; gesture.sideWallIdx = null; gesture.docId = null; gesture.overDropZone = false;
 }
 
-function applyRoomSwipePreview(dx) {
-  const clamped = Math.max(-180, Math.min(180, dx));
-  const deg = (clamped / 180) * -14;
-  $$('.pentagon-wall', $('#pentagonStage')).forEach((el) => {
-    if (Math.abs(Number(el.dataset.rel)) <= 1) {
-      el.classList.add('is-swiping');
-      el.style.setProperty('--swipe-x', `${clamped}px`);
-      el.style.setProperty('--swipe-deg', `${deg.toFixed(2)}deg`);
-    }
-  });
-}
-
-function bindBoxTileGestures(tileEl) {
+function bindBoxTileKeyboard(tileEl) {
   tileEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -526,66 +608,178 @@ function bindBoxTileGestures(tileEl) {
       else openQuickInfo(tileEl.dataset.id);
     }
   });
-  tileEl.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    const wall = tileEl.closest('.pentagon-wall');
-    if (!wall || wall.dataset.rel !== '0') return;
-    clearGestureTimers();
-    gesture.mode = 'pending-box';
-    gesture.pointerId = e.pointerId;
-    gesture.startX = e.clientX; gesture.startY = e.clientY;
-    gesture.lastX = e.clientX; gesture.lastY = e.clientY;
-    gesture.tileEl = tileEl; gesture.docId = tileEl.dataset.id;
-    gesture.pressAnimTimer = setTimeout(() => { if (gesture.mode === 'pending-box' && gesture.tileEl === tileEl) tileEl.classList.add('is-pressing'); }, 85);
-    gesture.holdTimer = setTimeout(() => startBoxLiftDrag(), LONG_PRESS_MS);
-  });
+}
+
+function beginContinuousPan(startX) {
+  clearGestureTimers();
+  stopAngleAnim();
+  if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing');
+  gesture.mode = 'swiping-room';
+  gesture.tileEl = null;
+  gesture.startX = startX;
+  gesture.startAngle = state.roomAngle;
+  gesture.velDegPerMs = 0;
+  gesture.lastT = performance.now();
+  $('#pentagonRoom').classList.add('is-panning');
 }
 
 function initGlobalGestureHandlers() {
   const room = $('#pentagonRoom');
-  room.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('.wall-nav-btn') || e.target.closest('.box-tile')) return;
-    gesture.mode = 'swiping-room';
+  const shelfView = $('#view-shelf');
+
+  // Single unified pointerdown on the ENTIRE shelf view:
+  // Works from ANY pixel (box cover, wood frame, header, side walls, empty background)!
+  shelfView.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button, a, input, select, .compass-edge')) return;
+    clearGestureTimers();
+    stopAngleAnim();
+
+    const now = performance.now();
     gesture.pointerId = e.pointerId;
-    gesture.startX = e.clientX; gesture.startY = e.clientY;
+    gesture.startX = e.clientX;
+    gesture.startY = e.clientY;
+    gesture.lastX = e.clientX;
+    gesture.lastY = e.clientY;
+    gesture.lastT = now;
+    gesture.startAngle = state.roomAngle;
+    gesture.velDegPerMs = 0;
+    gesture.sideWallIdx = null;
+
+    const tile = e.target.closest('.box-tile');
+    const wall = e.target.closest('.pentagon-wall');
+    const isFrontWall = wall && wall.dataset.rel === '0';
+
+    if (tile && isFrontWall) {
+      gesture.mode = 'pending-box';
+      gesture.tileEl = tile;
+      gesture.docId = tile.dataset.id;
+      gesture.pressAnimTimer = setTimeout(() => {
+        if (gesture.mode === 'pending-box' && gesture.tileEl === tile) tile.classList.add('is-pressing');
+      }, 85);
+      gesture.holdTimer = setTimeout(() => startBoxLiftDrag(), LONG_PRESS_MS);
+    } else {
+      gesture.mode = 'pending-room';
+      gesture.tileEl = null;
+      gesture.docId = null;
+      if (wall && !isFrontWall) {
+        gesture.sideWallIdx = Number(wall.dataset.wallIdx);
+      }
+    }
   });
+
   window.addEventListener('pointermove', (e) => {
     if (gesture.mode === 'idle' || e.pointerId !== gesture.pointerId) return;
-    gesture.lastX = e.clientX; gesture.lastY = e.clientY;
-    const dx = e.clientX - gesture.startX, dy = e.clientY - gesture.startY;
-    if (gesture.mode === 'pending-box') {
-      if (Math.hypot(dx, dy) > 10) {
-        clearGestureTimers();
-        if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing');
-        if (Math.abs(dx) > Math.abs(dy) * 1.25) { gesture.mode = 'swiping-room'; gesture.tileEl = null; applyRoomSwipePreview(dx); }
-        else { gesture.mode = 'idle'; gesture.pointerId = null; gesture.tileEl = null; }
+    const now = performance.now();
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+    const dt = Math.max(1, now - gesture.lastT);
+
+    if (gesture.mode === 'pending-box' || gesture.mode === 'pending-room') {
+      if (Math.hypot(dx, dy) > 5) {
+        if (Math.abs(dx) > Math.abs(dy) * 1.05) {
+          // Immediately transition into 1:1 continuous 3D pentagon spin!
+          beginContinuousPan(gesture.startX);
+        } else if (gesture.mode === 'pending-box') {
+          // Vertical scroll on active wall: release to native scroll
+          clearGestureTimers();
+          if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing');
+          gesture.mode = 'idle';
+          gesture.pointerId = null;
+          gesture.tileEl = null;
+          return;
+        } else {
+          // Vertical drag on background/side wall: release cleanly
+          gesture.mode = 'idle';
+          gesture.pointerId = null;
+          return;
+        }
       }
-    } else if (gesture.mode === 'dragging-box') {
-      e.preventDefault(); updateDragGhostPosition(e.clientX, e.clientY);
-    } else if (gesture.mode === 'swiping-room') {
-      if (Math.abs(dx) > Math.abs(dy) * 0.9 || Math.abs(dx) > 16) applyRoomSwipePreview(dx);
     }
+
+    if (gesture.mode === 'dragging-box') {
+      // If user clearly swiped purely sideways before pulling downward, smoothly switch to shelf spin!
+      if (!gesture.overDropZone && dy < 32 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 2.2) {
+        if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing', 'is-lifted');
+        document.body.classList.remove('is-dragging-box');
+        $('#dragGhost').hidden = true;
+        $('#tableDropZone').hidden = true;
+        beginContinuousPan(e.clientX);
+      } else {
+        e.preventDefault();
+        updateDragGhostPosition(e.clientX, e.clientY);
+      }
+    } else if (gesture.mode === 'swiping-room') {
+      e.preventDefault();
+      const roomW = Math.max(360, room.clientWidth || 1000);
+      const degPerPx = 72 / (roomW * 0.44);
+      const nextAngle = gesture.startAngle - dx * degPerPx;
+      const stepDeg = nextAngle - state.roomAngle;
+      gesture.velDegPerMs = gesture.velDegPerMs * 0.6 + (stepDeg / dt) * 0.4;
+      state.roomAngle = nextAngle;
+      state.targetAngle = nextAngle;
+      applyContinuousPentagonLayout();
+    }
+
+    gesture.lastX = e.clientX;
+    gesture.lastY = e.clientY;
+    gesture.lastT = now;
   }, { passive: false });
+
   window.addEventListener('pointerup', (e) => {
     if (gesture.mode === 'idle' || e.pointerId !== gesture.pointerId) return;
-    const dx = e.clientX - gesture.startX;
-    if (gesture.mode === 'pending-box') { const id = gesture.docId; cleanupBoxDrag(); if (id) openQuickInfo(id); }
-    else if (gesture.mode === 'dragging-box') { const id = gesture.docId, go = gesture.overDropZone; cleanupBoxDrag(); if (go && id) openTabletop(id); else showToast('向下拖入底部绿色桌面区即可开盒'); }
-    else if (gesture.mode === 'swiping-room') { if (Math.abs(dx) > 58) rotatePentagon(dx < 0 ? 1 : -1); else updatePentagonTransforms(); gesture.mode = 'idle'; gesture.pointerId = null; }
+    if (gesture.mode === 'pending-box') {
+      const id = gesture.docId;
+      cleanupBoxDrag();
+      if (id) openQuickInfo(id);
+    } else if (gesture.mode === 'pending-room') {
+      const sideIdx = gesture.sideWallIdx;
+      cleanupBoxDrag();
+      if (sideIdx !== null && !Number.isNaN(sideIdx)) {
+        jumpToWall(sideIdx);
+      }
+    } else if (gesture.mode === 'dragging-box') {
+      const id = gesture.docId, go = gesture.overDropZone;
+      cleanupBoxDrag();
+      if (go && id) openTabletop(id);
+      else showToast('向下拖入底部绿色桌面区即可开盒');
+    } else if (gesture.mode === 'swiping-room') {
+      // Smooth velocity inertia settle onto nearest 72° face (can spin past multiple walls!)
+      const projected = state.roomAngle + Math.max(-140, Math.min(140, gesture.velDegPerMs * 200));
+      const snapTarget = Math.round(projected / 72) * 72;
+      cleanupBoxDrag();
+      animateToAngle(snapTarget);
+    }
   });
+
   window.addEventListener('pointercancel', () => {
-    if (gesture.mode === 'swiping-room') { updatePentagonTransforms(); gesture.mode = 'idle'; }
-    else if (gesture.mode !== 'idle') cleanupBoxDrag();
+    if (gesture.mode === 'swiping-room') {
+      const snapTarget = Math.round(state.roomAngle / 72) * 72;
+      cleanupBoxDrag();
+      animateToAngle(snapTarget);
+    } else if (gesture.mode !== 'idle') {
+      cleanupBoxDrag();
+    }
   });
-  let wheelLockUntil = 0;
+
+  // Trackpad continuous horizontal two-finger wheel spin + gentle auto-settle
+  let wheelSettleTimer = null;
   room.addEventListener('wheel', (e) => {
-    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.3 && Math.abs(e.deltaX) > 26) {
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15 && Math.abs(e.deltaX) > 2) {
       e.preventDefault();
-      if (Date.now() < wheelLockUntil) return;
-      wheelLockUntil = Date.now() + 460;
-      rotatePentagon(e.deltaX > 0 ? 1 : -1);
+      stopAngleAnim();
+      state.roomAngle += e.deltaX * 0.17;
+      state.targetAngle = state.roomAngle;
+      applyContinuousPentagonLayout();
+      clearTimeout(wheelSettleTimer);
+      wheelSettleTimer = setTimeout(() => {
+        animateToAngle(Math.round(state.roomAngle / 72) * 72);
+      }, 150);
     }
   }, { passive: false });
+
+  window.addEventListener('resize', () => {
+    if (state.activeView === 'shelf') applyContinuousPentagonLayout();
+  });
 }
 
 /* ─── Short Click Quick Info Card (Minimal Text, Visual First) ─── */
@@ -749,6 +943,8 @@ function openTabletop(docId, { pushUrl = true, editionId = 'base' } = {}) {
   state.selectedDraft.physical = state.selectedDraft.physical || { boxDimsMm: '', weightGrams: null, sleeveSpecs: [], storageNotes: '', componentSummary: '' };
   state.selectedDraft.components = state.selectedDraft.components || [];
   state.activeWallIdx = wallIndexForBucket(getFamilyMembers(g)[0].bucket);
+  state.roomAngle = state.activeWallIdx * 72;
+  state.targetAngle = state.roomAngle;
 
   setActiveView('detail');
   if (pushUrl) {
