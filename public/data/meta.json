@@ -29,8 +29,9 @@
   },
   "rankedGames": 386,
   "unrankedGames": 17,
-  "totalFamilies": 375,
-  "multiBoxFamilies": 23,
-  "realVisualGames": 20,
-  "internalExpansionGames": 74
+  "totalFamilies": 398,
+  "multiBoxFamilies": 3,
+  "realVisualGames": 22,
+  "internalExpansionGames": 24,
+  "expansionCoversReady": 42
 }

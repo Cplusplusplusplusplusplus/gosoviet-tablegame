@@ -14,6 +14,7 @@ const STATUS_LABELS = { own: '已拥有', want: '想玩/想买', '': '收藏中'
 const ROLE_LABELS = { base: '基础版', expansion: '扩展包', variant: '衍生·换皮' };
 const LOCAL_OVERRIDE_KEY = 'gosoviet_personal_overrides_v2';
 const LOCAL_DELETED_KEY = 'gosoviet_personal_deleted_v2';
+const LOCAL_TICKETS_KEY = 'gosoviet_work_tickets_v1';
 const LONG_PRESS_MS = 420;
 
 const state = {
@@ -1028,12 +1029,13 @@ async function renderTabletopPage() {
       ? detail.editions.filter((e) => e.id !== 'base')
       : (m.internalExpansions || []);
     for (const ex of intExps) {
-      // Try finding a real expansion deck cover image
-      let expImg = m.coverUrl || '';
-      if (isThis && detail && detail.decks) {
+      // Prefer official BGG expansion box art cover first; fallback to expansion deck cover or base cover
+      let expImg = ex.coverUrl || '';
+      if (!expImg && isThis && detail && detail.decks) {
         const expDeck = detail.decks.find((dk) => dk.edition === ex.id && dk.coverImg);
         if (expDeck) expImg = expDeck.coverImg;
       }
+      if (!expImg) expImg = m.coverUrl || '';
       boxColumns.push({
         docId: m.docId,
         editionId: ex.id,
@@ -1641,9 +1643,281 @@ function openSleevesModal(g) {
   }
 }
 
+/* =========================================================================
+   GLOBAL MODIFICATION TICKETS (修改工单系统 — 任意页面随时记录意见)
+   ========================================================================= */
+const ticketUi = {
+  activeTab: 'new',       // 'new' | 'list'
+  selectedCat: '封面/图片错误',
+  filterStatus: 'open',   // 'open' | 'done' | 'all'
+  pendingCtx: null,
+};
+
+function loadTickets() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(LOCAL_TICKETS_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+
+function saveTickets(arr) {
+  localStorage.setItem(LOCAL_TICKETS_KEY, JSON.stringify(arr));
+  updateTicketBadges();
+}
+
+function updateTicketBadges() {
+  const all = loadTickets();
+  const openCnt = all.filter((t) => t.status !== 'done').length;
+  const setB = (el) => {
+    if (!el) return;
+    el.textContent = String(openCnt);
+    el.hidden = openCnt === 0;
+  };
+  setB($('#ticketsTopBadge'));
+  setB($('#ticketFabBadge'));
+  const totEl = $('#ticketListTotal');
+  if (totEl) totEl.textContent = String(all.length);
+}
+
+function captureCurrentPageContext() {
+  const path = window.location.pathname + window.location.search;
+  let docId = '';
+  let gameTitle = '';
+  let bggId = null;
+  let detailCtx = '';
+
+  if (state.quickInfoId && !$('#quickInfoOverlay').hidden) {
+    const g = state.games.find((x) => x.docId === state.quickInfoId);
+    if (g) {
+      docId = g.docId;
+      gameTitle = displayTitle(g);
+      bggId = g.bggId || null;
+      detailCtx = '快览信息卡';
+    }
+  } else if (state.activeView === 'detail' && state.selectedDraft) {
+    const g = state.selectedDraft;
+    docId = g.docId;
+    gameTitle = displayTitle(g);
+    bggId = g.bggId || null;
+    const edLabel = state.selectedEditionId === 'base'
+      ? '基础版'
+      : (((g.internalExpansions || []).find((e) => e.id === state.selectedEditionId) || {}).name || state.selectedEditionId);
+    detailCtx = `盒装视图 · ${edLabel}`;
+    if (!$('#pileModalOverlay').hidden) {
+      detailCtx += ` · ${$('#pileModalTitle').textContent || '配件图鉴'}`;
+    }
+  } else if (state.activeView === 'collection') {
+    detailCtx = '全部总表';
+  } else {
+    const wall = PENTAGON_WALLS[state.activeWallIdx] || PENTAGON_WALLS[0];
+    detailCtx = `五边形书架 · ${wall.label}`;
+  }
+
+  const label = gameTitle
+    ? `${gameTitle}${bggId ? ` (BGG #${bggId})` : ''} · ${detailCtx}`
+    : `${detailCtx} (${path || '/'})`;
+
+  return { path: path || '/', docId, gameTitle, bggId, detailCtx, label };
+}
+
+function setTicketTab(tab) {
+  ticketUi.activeTab = tab;
+  $$('.ticket-tab', $('#ticketOverlay')).forEach((b) => b.classList.toggle('active', b.dataset.ticketTab === tab));
+  $('#ticketTabNew').hidden = tab !== 'new';
+  $('#ticketTabList').hidden = tab !== 'list';
+  if (tab === 'list') renderTicketList();
+}
+
+function openTicketDrawer(initialTab = 'new') {
+  ticketUi.pendingCtx = captureCurrentPageContext();
+  $('#ticketCtxText').textContent = ticketUi.pendingCtx.label;
+  updateTicketBadges();
+  setTicketTab(initialTab);
+  $('#ticketOverlay').hidden = false;
+  if (initialTab === 'new') {
+    setTimeout(() => { const ta = $('#ticketNoteInput'); if (ta) ta.focus(); }, 40);
+  }
+}
+
+function closeTicketDrawer() {
+  $('#ticketOverlay').hidden = true;
+}
+
+function renderTicketList() {
+  const all = loadTickets();
+  const list = all.filter((t) => {
+    if (ticketUi.filterStatus === 'open') return t.status !== 'done';
+    if (ticketUi.filterStatus === 'done') return t.status === 'done';
+    return true;
+  });
+  const wrap = $('#ticketItemsList');
+  if (!list.length) {
+    wrap.innerHTML = `<div class="empty-state">${ticketUi.filterStatus === 'open' ? '当前没有待处理的修改工单' : '暂无工单记录'}</div>`;
+    return;
+  }
+  wrap.innerHTML = list.map((t) => {
+    const isDone = t.status === 'done';
+    const dt = (t.createdAt || '').replace('T', ' ').slice(0, 16);
+    return `<div class="ticket-item ${isDone ? 'is-done' : ''}" data-tid="${esc(t.id)}">
+      <div class="ticket-item-top">
+        <div class="pill-row">
+          <span class="pill ${t.priority === 'p0' ? 'gold' : ''}">${t.priority === 'p0' ? 'P0 优先' : '普通'}</span>
+          <span class="pill">${esc(t.category || '其他')}</span>
+          <span class="pill ${isDone ? 'ok' : ''}">${isDone ? '✓ 已完成' : '待修改'}</span>
+        </div>
+        <div class="pill-row">
+          <button class="btn btn-ghost btn-sm" data-toggle-ticket="${esc(t.id)}" type="button">${isDone ? '重开' : '标为已修'}</button>
+          <button class="btn btn-danger btn-sm" data-del-ticket="${esc(t.id)}" type="button">删除</button>
+        </div>
+      </div>
+      <div class="ticket-item-note">${esc(t.note)}</div>
+      <div class="ticket-item-foot">
+        ${t.docId
+          ? `<button class="ticket-jump-btn" data-jump-doc="${esc(t.docId)}" type="button">↗ ${esc(t.contextLabel)}</button>`
+          : `<span>${esc(t.contextLabel)}</span>`}
+        <span>${esc(dt)}</span>
+      </div>
+    </div>`;
+  }).join('');
+
+  $$('[data-toggle-ticket]', wrap).forEach((btn) => btn.addEventListener('click', () => {
+    const arr = loadTickets();
+    const hit = arr.find((x) => x.id === btn.dataset.toggleTicket);
+    if (hit) {
+      hit.status = hit.status === 'done' ? 'open' : 'done';
+      saveTickets(arr);
+      renderTicketList();
+    }
+  }));
+  $$('[data-del-ticket]', wrap).forEach((btn) => btn.addEventListener('click', () => {
+    const arr = loadTickets().filter((x) => x.id !== btn.dataset.delTicket);
+    saveTickets(arr);
+    renderTicketList();
+    showToast('已删除工单');
+  }));
+  $$('[data-jump-doc]', wrap).forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.jumpDoc;
+    closeTicketDrawer();
+    closeQuickInfo();
+    closePileModal();
+    openTabletop(id);
+  }));
+}
+
+function buildTicketsMarkdown(onlyOpen = true) {
+  const all = loadTickets();
+  const list = onlyOpen ? all.filter((t) => t.status !== 'done') : all;
+  if (!list.length) return '';
+  const lines = [`# GoSoviet 桌游室修改工单汇总（共 ${list.length} 条）`, ''];
+  list.forEach((t, i) => {
+    const prio = t.priority === 'p0' ? '[P0]' : '[普通]';
+    const ctx = t.contextLabel || t.path || '/';
+    lines.push(`${i + 1}. **${prio} [${t.category}]** ${ctx}`);
+    lines.push(`   - 意见：${t.note.replace(/\n+/g, ' ')}`);
+    if (t.path) lines.push(`   - 页面：\`${t.path}\``);
+  });
+  return lines.join('\n');
+}
+
+function bindTicketEvents() {
+  updateTicketBadges();
+  $('#ticketFab').addEventListener('click', () => openTicketDrawer('new'));
+  $('#ticketsTopBtn').addEventListener('click', () => {
+    const hasOpen = loadTickets().some((t) => t.status !== 'done');
+    openTicketDrawer(hasOpen ? 'list' : 'new');
+  });
+  $('#closeTicketBtn').addEventListener('click', closeTicketDrawer);
+  $('#ticketOverlay').addEventListener('click', (e) => { if (e.target.id === 'ticketOverlay') closeTicketDrawer(); });
+  $$('.ticket-tab', $('#ticketOverlay')).forEach((btn) => btn.addEventListener('click', () => setTicketTab(btn.dataset.ticketTab)));
+  $('#ticketSwitchToListBtn').addEventListener('click', () => setTicketTab('list'));
+
+  $$('[data-tcat]', $('#ticketCatPills')).forEach((btn) => btn.addEventListener('click', () => {
+    ticketUi.selectedCat = btn.dataset.tcat;
+    $$('[data-tcat]', $('#ticketCatPills')).forEach((b) => b.classList.toggle('active', b === btn));
+  }));
+
+  $$('[data-tstatus]', $('#ticketFilterPills')).forEach((btn) => btn.addEventListener('click', () => {
+    ticketUi.filterStatus = btn.dataset.tstatus;
+    $$('[data-tstatus]', $('#ticketFilterPills')).forEach((b) => b.classList.toggle('active', b === btn));
+    renderTicketList();
+  }));
+
+  $('#ticketNoteInput').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      $('#ticketForm').requestSubmit();
+    }
+  });
+
+  $('#ticketForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const note = ($('#ticketNoteInput').value || '').trim();
+    if (!note) return;
+    const prioEl = $('input[name="priority"]:checked', $('#ticketForm'));
+    const ctx = ticketUi.pendingCtx || captureCurrentPageContext();
+    const item = {
+      id: `T-${Date.now().toString(36)}`,
+      status: 'open',
+      priority: prioEl ? prioEl.value : 'normal',
+      category: ticketUi.selectedCat || '其他',
+      note,
+      path: ctx.path,
+      docId: ctx.docId,
+      bggId: ctx.bggId,
+      contextLabel: ctx.label,
+      createdAt: new Date().toISOString(),
+    };
+    const arr = loadTickets();
+    arr.unshift(item);
+    saveTickets(arr);
+    $('#ticketNoteInput').value = '';
+    setTicketTab('list');
+    showToast('已记录修改工单');
+  });
+
+  $('#copyTicketsMdBtn').addEventListener('click', async () => {
+    const md = buildTicketsMarkdown(true);
+    if (!md) { showToast('当前没有待处理的工单'); return; }
+    try { await navigator.clipboard.writeText(md); } catch {
+      const ta = document.createElement('textarea'); ta.value = md; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    showToast('已复制待修工单 Markdown 汇总，可直接粘贴发送');
+  });
+
+  $('#exportTicketsJsonBtn').addEventListener('click', () => {
+    const arr = loadTickets();
+    const blob = new Blob([JSON.stringify(arr, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gosoviet-tickets-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  $('#importTicketsInput').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const imported = JSON.parse(await file.text());
+      if (!Array.isArray(imported)) throw new Error('格式需为工单数组');
+      const existing = loadTickets();
+      const byId = new Map(existing.map((x) => [x.id, x]));
+      for (const item of imported) if (item && item.id) byId.set(item.id, item);
+      saveTickets(Array.from(byId.values()));
+      renderTicketList();
+      showToast(`已导入并合并 ${imported.length} 条工单`);
+    } catch (err) {
+      showToast(`导入失败：${err.message}`);
+    }
+    e.target.value = '';
+  });
+}
+
 /* ─── Events & Init ─── */
 function bindEvents() {
   initGlobalGestureHandlers();
+  bindTicketEvents();
   $('#brandHomeLink').addEventListener('click', (e) => { e.preventDefault(); if (state.activeView === 'detail') closeTabletop(); setActiveView('shelf'); renderPentagonRoom(); });
   $$('.tab[data-view]').forEach((btn) => btn.addEventListener('click', () => {
     if (state.activeView === 'detail' && extractGameTokenFromUrl()) history.pushState({}, '', '/');
@@ -1700,14 +1974,15 @@ function bindEvents() {
     const tag = (e.target && e.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     if (e.key === 'Escape') {
-      if (!$('#cardZoomOverlay').hidden) closeZoom();
+      if (!$('#ticketOverlay').hidden) closeTicketDrawer();
+      else if (!$('#cardZoomOverlay').hidden) closeZoom();
       else if (!$('#pileModalOverlay').hidden) closePileModal();
       else if (!$('#quickInfoOverlay').hidden) closeQuickInfo();
       else if (!$('#addOverlay').hidden) $('#addOverlay').hidden = true;
       else if (state.activeView === 'detail') closeTabletop();
       return;
     }
-    if (!typing && state.activeView === 'shelf' && $('#quickInfoOverlay').hidden && $('#addOverlay').hidden) {
+    if (!typing && state.activeView === 'shelf' && $('#quickInfoOverlay').hidden && $('#addOverlay').hidden && $('#ticketOverlay').hidden) {
       if (e.key === 'ArrowLeft') { e.preventDefault(); rotatePentagon(-1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); rotatePentagon(1); }
     }

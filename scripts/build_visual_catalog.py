@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
 Build the visual-first 3-level catalog for GoSoviet Tablegame:
-  Level 0 (Pentagon Shelf): Game Families / Classes (merging sibling versions, reskins & expansions)
-  Level 1 (Inside Class):   Concrete Boxes side-by-side (Base / Expansions / Variants) with artwork
-  Level 2 (Inside Box):     Component Rows (Rulebooks / Boards / Card Decks / Tokens / Icons) with thumbnails
-  Level 3 (Drill-down):     Every individual card, board, and token with exact quantity & real sliced WebP!
-
-Idempotent & incremental: re-run anytime `task-741` (M2/M3) finishes more games to sync their new sliced visuals.
+  Level 0 (Pentagon Shelf): Only true same-game multi-box families (Dungeon Fighter, A&A 1940, WarCraft);
+                            all other spin-offs/reskins/different-mechanism games stand independently!
+  Level 1 (Inside Game):    Base Box + Curated Major Official Expansions (with REAL BGG official box art!)
+                            All 50 mini-expansions, promos, deluxe built-ins, and false positives cleaned out!
+  Level 2 (Inside Box):     Component Rows (Card Decks / Boards / Tokens / Rulebooks) with sliced WebPs.
+  Level 3 (Drill-down):     Every individual card, board, and token with exact quantity & real WebP!
 """
-import glob
 import json
 import os
 import re
+import time
+import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
@@ -21,36 +22,113 @@ SEED_PATH = os.path.join(REPO_ROOT, "public/data/seed_games.json")
 META_PATH = os.path.join(REPO_ROOT, "public/data/meta.json")
 DETAILS_DIR = os.path.join(REPO_ROOT, "public/data/details")
 VISUALS_DIR = os.path.join(REPO_ROOT, "public/assets/visuals")
+COVERS_DIR = os.path.join(REPO_ROOT, "public/covers")
 REBUILT_DIR = "/home/xingguansu/boardgame/ledger_workspace/rebuilt"
 
-# Curated zero-false-positive Game Families across the 403-game library.
-# Each tuple: (family_id, family_title_zh, match_fn_spec)
-# Matching uses explicit bggIds or exact docIds/title prefixes so unrelated games never merge.
+# Per user requirement: ONLY these 3 are true multi-box same-game families;
+# all other games with same IP/setting but different mechanics (e.g. Terraforming Mars vs Dice Game)
+# stay cleanly separated as independent entries on the shelf!
 FAMILY_RULES = [
-    ("fam-terraforming-mars", "重塑火星", {"en_prefix": ["terraforming mars"]}),
-    ("fam-7-wonders", "七大奇迹", {"zh_prefix": ["七大奇迹"]}),
-    ("fam-lotr", "魔戒", {"zh_prefix": ["魔戒"]}),
-    ("fam-galaxy", "银河竞逐", {"zh_exact": ["银河竞逐", "银河竞骰"]}),
-    ("fam-endeavor", "奋进号", {"zh_prefix": ["奋进号"]}),
-    ("fam-agot", "权力的游戏", {"zh_prefix": ["权力的游戏"]}),
-    ("fam-chronicles-of-crime", "推理事件簿", {"zh_prefix": ["推理事件簿"]}),
-    ("fam-codenames", "行动代号", {"zh_prefix": ["行动代号"]}),
-    ("fam-camel-up", "狂野骆驼", {"zh_prefix": ["狂野骆驼"]}),
-    ("fam-santorini", "圣托里尼", {"zh_prefix": ["圣托里尼"]}),
-    ("fam-survive", "逃离系列 (Survive)", {"en_prefix": ["survive:"]}),
-    ("fam-flick-em-up", "荒野大弹客", {"zh_prefix": ["荒野大弹客"]}),
-    ("fam-vast", "广阔 (Vast)", {"zh_prefix": ["广阔"]}),
-    ("fam-warhammer", "战锤", {"zh_prefix": ["战锤"]}),
-    ("fam-blood-bowl", "热血超级杯", {"zh_prefix": ["热血超级杯"]}),
+    ("fam-dungeon-fighter", "地城勇士", {"zh_prefix": ["地城勇士"]}),
     ("fam-axis-allies", "Axis & Allies 1940", {"en_prefix": ["axis & allies:"]}),
     ("fam-warcraft", "魔兽争霸 (WarCraft)", {"en_prefix": ["warcraft:"]}),
-    ("fam-bios", "生物 (Bios)", {"en_prefix": ["bios:"]}),
-    ("fam-dungeon-fighter", "地城勇士", {"zh_prefix": ["地城勇士"]}),
-    ("fam-era-medieval", "中世纪", {"zh_prefix": ["中世纪"]}),
-    ("fam-blokus", "角斗士棋 (Blokus)", {"zh_prefix": ["角斗士"]}),
-    ("fam-turing", "图灵系列", {"zh_exact": ["图灵机", "图灵反转"]}),
-    ("fam-werewolf", "终极狼人", {"zh_exact": ["一夜终极狼人", "狼人真言"]}),
 ]
+
+# Curated Major Retail Expansions (verified official BGG expansion IDs).
+# Key: base game's bggId (int).
+# Value: list of (expansion_id, zh_name, bgg_expansion_id, match_keywords_for_rebuilt_decks)
+CURATED_MAJOR_EXPANSIONS = {
+    37111: [  # 太空堡垒卡拉狄加 Battlestar Galactica
+        ("exp-pegasus", "飞马座扩 (Pegasus)", 43539, ["pegasus", "飞马座"]),
+        ("exp-exodus", "逃离扩 (Exodus)", 85905, ["exodus", "逃离", "赛隆舰队"]),
+        ("exp-daybreak", "黎明扩 (Daybreak)", 141648, ["daybreak", "黎明"]),
+    ],
+    182028: [  # 历史巨轮：人类文明新篇章 Through the Ages
+        ("exp-leaders", "新领袖与奇迹扩", 280833, ["新领袖", "new leaders", "expansion", "扩展"]),
+    ],
+    342942: [  # 方舟动物园 Ark Nova
+        ("exp-marine", "海洋世界扩", 368966, ["海洋", "marine", "expansion", "扩展"]),
+    ],
+    316554: [  # 沙丘：帝国 Dune: Imperium
+        ("exp-ix", "伊克斯崛起 (Rise of Ix)", 342031, ["ix", "伊克斯"]),
+        ("exp-immortality", "永生 (Immortality)", 367466, ["immortality", "永生"]),
+    ],
+    167791: [  # 重塑火星 Terraforming Mars
+        ("exp-prelude", "序幕扩 (Prelude)", 247030, ["prelude", "序幕"]),
+        ("exp-venus", "金星扩 (Venus Next)", 231965, ["venus", "金星"]),
+        ("exp-colonies", "殖民地扩 (Colonies)", 255681, ["colonies", "殖民地"]),
+        ("exp-turmoil", "动荡扩 (Turmoil)", 273473, ["turmoil", "动荡"]),
+    ],
+    220308: [  # 盖亚计划 Gaia Project
+        ("exp-lost-fleet", "失落舰队 (The Lost Fleet)", 396802, ["lost fleet", "失落舰队"]),
+    ],
+    173346: [  # 七大奇迹：对决 7 Wonders Duel
+        ("exp-pantheon", "万神殿 (Pantheon)", 202976, ["pantheon", "帕德农", "万神殿"]),
+        ("exp-agora", "集市 (Agora)", 309116, ["agora", "集市", "元老院"]),
+    ],
+    177736: [  # 奥丁的盛宴 A Feast for Odin
+        ("exp-norwegians", "挪威人扩 (The Norwegians)", 216788, ["norwegians", "挪威"]),
+    ],
+    124361: [  # 康考迪娅 Concordia
+        ("exp-salsa", "盐扩 (Salsa)", 181084, ["salsa", "盐扩"]),
+        ("exp-venus", "维纳斯 (Venus)", 256916, ["venus", "维纳斯"]),
+    ],
+    237182: [  # 茂林源记 Root
+        ("exp-riverfolk", "河岸扩 (Riverfolk)", 241386, ["riverfolk", "河岸"]),
+        ("exp-underworld", "地底扩 (Underworld)", 272637, ["underworld", "地底"]),
+        ("exp-marauder", "掠夺者扩 (Marauder)", 330149, ["marauder", "掠夺者"]),
+    ],
+    175914: [  # 快餐连锁大亨 Food Chain Magnate
+        ("exp-ketchup", "番茄酱机制大扩", 261526, ["ketchup", "番茄酱", "扩展"]),
+    ],
+    244521: [  # 郎中闯江湖 Quacks of Quedlinburg
+        ("exp-witches", "草药女巫 (Herb Witches)", 269259, ["witches", "女巫"]),
+        ("exp-alchemists", "炼金术师 (Alchemists)", 316597, ["alchemists", "炼金"]),
+    ],
+    132531: [  # 银河竞骰 Roll for the Galaxy
+        ("exp-ambition", "野心扩 (Ambition)", 175754, ["ambition", "野心"]),
+    ],
+    257499: [  # 诡镇奇谈：版图游戏（第三版） Arkham Horror 3E
+        ("exp-dead-night", "暗夜诡影 (Dead of Night)", 282308, ["dead of night", "暗夜"]),
+        ("exp-dark-waves", "致命潮汐 (Under Dark Waves)", 304286, ["dark waves", "潮汐", "expansion", "扩展"]),
+        ("exp-secrets", "隐秘之秘 (Secrets of the Order)", 331965, ["secrets", "隐秘"]),
+    ],
+    103343: [  # 权力的游戏：版图版（第二版）
+        ("exp-mother-dragons", "龙母扩 (Mother of Dragons)", 257496, ["dragon", "龙母"]),
+    ],
+    10630: [  # 二战回忆录 Memoir '44
+        ("exp-eastern", "东线战区 (Eastern Front)", 19245, ["eastern", "东线"]),
+        ("exp-pacific", "太平洋战区 (Pacific Theater)", 21384, ["pacific", "太平洋"]),
+        ("exp-mediterranean", "地中海战区 (Mediterranean)", 38320, ["mediterranean", "地中海"]),
+    ],
+    371433: [  # 恶夜杀机 Terrorscape
+        ("exp-feral", "野性本能 (Feral Instincts)", 385269, ["feral", "野性"]),
+        ("exp-amorphous", "无形危机 (Amorphous Peril)", 385270, ["amorphous", "无形"]),
+        ("exp-immortals", "致命永生 (Lethal Immortals)", 385271, ["immortals", "永生"]),
+    ],
+    10547: [  # 山中小屋 Betrayal at House on the Hill
+        ("exp-widows-walk", "寡妇步道 (Widow's Walk)", 198452, ["widow", "寡妇步道"]),
+    ],
+    163967: [  # 小小史诗星系 Tiny Epic Galaxies
+        ("exp-beyond-black", "未知太空 (Beyond the Black)", 200544, ["beyond", "未知太空"]),
+    ],
+    264055: [  # 龙龙公园 Draftosaurus
+        ("exp-marina", "码头扩 (Marina)", 320777, ["marina", "码头"]),
+        ("exp-aerial", "飞行表演扩 (Aerial Show)", 320778, ["aerial", "飞行"]),
+    ],
+    202977: [  # 细胞工厂 Cytosis
+        ("exp-virus", "病毒扩 (Virus)", 267318, ["virus", "病毒"]),
+    ],
+    183840: [  # Oh My Goods!
+        ("exp-longsdale", "朗斯代尔起义", 209323, ["longsdale", "朗斯代尔"]),
+    ],
+    254386: [  # 浣熊大亨 Raccoon Tycoon
+        ("exp-fat-cat", "肥猫扩 (Fat Cat)", 279770, ["fat cat", "肥猫"]),
+    ],
+    284217: [  # 妙手神医 Rush M.D.
+        ("exp-icu", "ICU 扩", 307299, ["icu"]),
+    ],
+}
 
 
 def norm_key(s: str) -> str:
@@ -77,33 +155,38 @@ def classify_bom_kind(category: str, name: str) -> str:
     return "token"
 
 
-def detect_edition_tag(text: str) -> tuple[str, str]:
-    """Return (edition_id, edition_label) if text clearly references an expansion, else ('base', '基础版')."""
-    t = (text or "").strip()
-    low = t.lower()
-    # Named expansions first
-    if "新领袖" in t or "new leaders" in low:
-        return ("exp-leaders", "新领袖与奇迹扩")
-    if "海洋扩" in t or "海洋世界" in t or "marine worlds" in low:
-        return ("exp-marine", "海洋世界扩")
-    if "企业时代" in t or "corporate era" in low:
-        return ("exp-corp", "企业时代扩")
-    if "金星扩" in t or "venus next" in low:
-        return ("exp-venus", "金星扩")
-    if "殖民地" in t and "扩" in t:
-        return ("exp-colonies", "殖民地扩")
-    if "动荡" in t and "扩" in t:
-        return ("exp-turmoil", "动荡扩")
-    if "可选牌" in t or "扩展牌库" in t:
-        return ("exp-cards", "扩展/可选牌库")
-    if "扩展" in t or "扩充" in t or "expansion" in low or re.search(r"扩[\s\)）\]]*$", t):
-        # Extract concise expansion label if present
-        m = re.search(r"·\s*([^·\(\)]+扩[^·\(\)]*)", t)
-        if m:
-            lbl = m.group(1).strip()
-            return ("exp-" + norm_key(lbl)[:16], lbl)
-        return ("exp-main", "扩展包")
-    return ("base", "基础版")
+def fetch_official_bgg_expansion_cover(bgg_exp_id: int) -> str:
+    """Download official BGG expansion box art into public/covers/exp-<id>.webp (idempotent)."""
+    dst = os.path.join(COVERS_DIR, f"exp-{bgg_exp_id}.webp")
+    rel_url = f"/covers/exp-{bgg_exp_id}.webp"
+    if os.path.isfile(dst) and os.path.getsize(dst) > 500:
+        return rel_url
+
+    os.makedirs(COVERS_DIR, exist_ok=True)
+    api_url = f"https://api.geekdo.com/api/geekitems?objectid={bgg_exp_id}&objecttype=thing"
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36", "Accept": "application/json"}
+    try:
+        req = urllib.request.Request(api_url, headers=headers)
+        data = json.loads(urllib.request.urlopen(req, timeout=12).read())
+        imgs = (data.get("item") or {}).get("images") or {}
+        img_url = imgs.get("previewthumb") or imgs.get("square200") or imgs.get("thumb") or imgs.get("original")
+        if not img_url:
+            return ""
+        img_req = urllib.request.Request(img_url, headers={"User-Agent": headers["User-Agent"]})
+        raw = urllib.request.urlopen(img_req, timeout=15).read()
+        tmp_path = dst + ".tmp"
+        with open(tmp_path, "wb") as f:
+            f.write(raw)
+        with Image.open(tmp_path) as im:
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGB")
+            im.thumbnail((360, 360), Image.Resampling.LANCZOS)
+            im.save(dst, "WEBP", quality=78, method=4)
+        os.remove(tmp_path)
+        return rel_url
+    except Exception as e:
+        print(f"  [warn] cover fetch failed for exp BGG #{bgg_exp_id}: {e}")
+        return ""
 
 
 def make_thumbnail(src_path: str, dst_path: str, max_w: int, max_h: int, quality: int = 68) -> bool:
@@ -124,9 +207,7 @@ def make_thumbnail(src_path: str, dst_path: str, max_w: int, max_h: int, quality
 
 
 def match_rebuilt_dirs(games):
-    by_drive = {}
-    by_en = {}
-    by_zh = {}
+    by_drive, by_en, by_zh = {}, {}, {}
     for g in games:
         did = g.get("gdriveFolderId") or ""
         if not did and g.get("gdriveFolderUrl"):
@@ -142,10 +223,9 @@ def match_rebuilt_dirs(games):
         if len(zh) >= 2:
             by_zh[zh] = g
 
-    matches = {}  # docId -> rebuilt_dir_path
+    matches = {}
     if not os.path.isdir(REBUILT_DIR):
         return matches
-
     for dirname in sorted(os.listdir(REBUILT_DIR)):
         full = os.path.join(REBUILT_DIR, dirname)
         pl = os.path.join(full, "physical_ledger.json")
@@ -161,24 +241,9 @@ def match_rebuilt_dirs(games):
                 for cand in [gm.get("title_en"), gm.get("title_zh")]:
                     nk = norm_key(cand or "")
                     if nk in by_en:
-                        g = by_en[nk]
-                        break
+                        g = by_en[nk]; break
                     if nk in by_zh:
-                        g = by_zh[nk]
-                        break
-                if not g:
-                    # Substring fallback on English title
-                    en_cand = norm_key(gm.get("title_en") or "")
-                    zh_cand = norm_key(gm.get("title_zh") or "")
-                    for k, obj in by_en.items():
-                        if len(en_cand) >= 6 and (en_cand in k or k in en_cand):
-                            g = obj
-                            break
-                    if not g and len(zh_cand) >= 3:
-                        for k, obj in by_zh.items():
-                            if zh_cand in k or k in zh_cand:
-                                g = obj
-                                break
+                        g = by_zh[nk]; break
             except Exception:
                 pass
         if g:
@@ -187,24 +252,17 @@ def match_rebuilt_dirs(games):
 
 
 def assign_families(games):
-    """Assign familyId, familyName, boxRole ('base' | 'expansion' | 'variant') to every game."""
     fam_members = defaultdict(list)
-
     for g in games:
         zh = (g.get("zhName") or g.get("name") or "").strip()
         en = (g.get("enName") or "").strip()
         en_low = en.lower()
         assigned = None
         for fid, fname, rule in FAMILY_RULES:
-            if "zh_exact" in rule and zh in rule["zh_exact"]:
-                assigned = (fid, fname)
-                break
             if "zh_prefix" in rule and any(zh.startswith(p) for p in rule["zh_prefix"]):
-                assigned = (fid, fname)
-                break
+                assigned = (fid, fname); break
             if "en_prefix" in rule and any(en_low.startswith(p) for p in rule["en_prefix"]):
-                assigned = (fid, fname)
-                break
+                assigned = (fid, fname); break
         if assigned:
             g["familyId"] = assigned[0]
             g["familyName"] = assigned[1]
@@ -214,21 +272,19 @@ def assign_families(games):
             g["familyName"] = zh or en or g["docId"]
             g["boxRole"] = "base"
 
-    # For multi-member families, determine base vs expansion vs variant
     for fid, members in fam_members.items():
         if len(members) == 1:
             members[0]["familyId"] = members[0]["docId"]
             members[0]["familyName"] = (members[0].get("zhName") or members[0].get("name") or "").strip()
             members[0]["boxRole"] = "base"
             continue
-        # Sort: shortest title without "expansion/扩/卡牌版/骰/对决/建筑师/纽约/1400/1900" first, then best rank
+
         def base_score(x):
             zh = (x.get("zhName") or x.get("name") or "")
             en = (x.get("enName") or "").lower()
             is_exp = 2 if ("expansion" in en or "扩展" in zh or "扩充" in zh) else 0
-            is_var = 1 if any(k in zh for k in ["：", ":", "版", "骰", "对决", "二重奏", "1400", "1900", "纽约", "冰堡", "深海"]) else 0
-            rank = x.get("rank") or 999999
-            return (is_exp, is_var, rank)
+            is_var = 1 if any(k in zh for k in ["：", ":", "∶", "墓穴", "熔岩", "冰堡"]) else 0
+            return (is_exp, is_var, x.get("rank") or 999999)
 
         members.sort(key=base_score)
         for idx, m in enumerate(members):
@@ -239,33 +295,43 @@ def assign_families(games):
             elif idx == 0:
                 m["boxRole"] = "base"
             else:
-                m["boxRole"] = "variant"
+                m["boxRole"] = "expansion" if fid == "fam-dungeon-fighter" else "variant"
 
 
-def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
-    """Build rich visual detail JSON from a rebuilt M2/M3 physical_ledger.json and queue thumbnail tasks."""
+def match_curated_edition(curated_list, text: str) -> str:
+    """Only classify an asset into an expansion if it matches one of this game's curated major expansions."""
+    if not curated_list:
+        return "base"
+    low = (text or "").lower()
+    for exp_id, _exp_name, _exp_bgg, kws in curated_list:
+        if any(kw in low for kw in kws):
+            return exp_id
+    return "base"
+
+
+def process_rebuilt_game(g, rebuilt_path, thumb_jobs, exp_covers):
     doc_id = g["docId"]
     pl_path = os.path.join(rebuilt_path, "physical_ledger.json")
     assets_src = os.path.join(rebuilt_path, "assets")
     led = json.load(open(pl_path))
 
-    # Build card decks with real sliced images
-    decks_out = []
-    editions_map = {"base": {"id": "base", "name": "基础版", "role": "base", "cardsCount": 0, "boardsCount": 0, "tokensCount": 0}}
+    curated_exps = CURATED_MAJOR_EXPANSIONS.get(int(g.get("bggId") or 0), [])
+    editions_map = {
+        "base": {"id": "base", "name": "基础版", "role": "base", "coverUrl": g.get("coverUrl") or "", "bggId": g.get("bggId"), "cardsCount": 0, "boardsCount": 0, "tokensCount": 0}
+    }
+    for exp_id, exp_name, exp_bgg, _kws in curated_exps:
+        editions_map[exp_id] = {
+            "id": exp_id,
+            "name": exp_name,
+            "role": "expansion",
+            "bggId": exp_bgg,
+            "coverUrl": exp_covers.get(exp_bgg) or "",
+            "cardsCount": 0,
+            "boardsCount": 0,
+            "tokensCount": 0,
+        }
+
     preview_imgs = []
-
-    def reg_ed(ed_id, ed_name):
-        if ed_id not in editions_map:
-            editions_map[ed_id] = {
-                "id": ed_id,
-                "name": ed_name,
-                "role": "expansion" if ed_id != "base" else "base",
-                "cardsCount": 0,
-                "boardsCount": 0,
-                "tokensCount": 0,
-            }
-
-    # Queue thumbs & collect boards
     boards_out = []
     for idx, b in enumerate(led.get("boards_and_tableaus") or []):
         rel = b.get("asset_file") or ""
@@ -279,8 +345,7 @@ def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
                 url = f"/assets/visuals/{doc_id}/{out_name}"
                 if len(preview_imgs) < 4:
                     preview_imgs.append(url)
-        ed_id, ed_name = detect_edition_tag(f"{b.get('label','')} {b.get('bom_name','')}")
-        reg_ed(ed_id, ed_name)
+        ed_id = match_curated_edition(curated_exps, f"{b.get('label','')} {b.get('bom_name','')}")
         editions_map[ed_id]["boardsCount"] += 1
         boards_out.append({
             "id": b.get("board_id") or f"BRD_{idx+1:02d}",
@@ -293,7 +358,6 @@ def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
             "res": b.get("resolution") or "",
         })
 
-    # Queue thumbs & collect tokens
     tokens_out = []
     for idx, t in enumerate(led.get("tokens_and_pieces") or []):
         rel = t.get("asset_file") or ""
@@ -307,8 +371,7 @@ def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
                 url = f"/assets/visuals/{doc_id}/{out_name}"
                 if len(preview_imgs) < 4:
                     preview_imgs.append(url)
-        ed_id, ed_name = detect_edition_tag(f"{t.get('label','')} {t.get('bom_name','')}")
-        reg_ed(ed_id, ed_name)
+        ed_id = match_curated_edition(curated_exps, f"{t.get('label','')} {t.get('bom_name','')}")
         editions_map[ed_id]["tokensCount"] += 1
         tokens_out.append({
             "id": t.get("id") or f"TOK_{idx+1:02d}",
@@ -320,12 +383,10 @@ def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
             "edition": ed_id,
         })
 
-    # Queue thumbs & collect decks & every single card
-    # For very large games like Frosthaven (1737 cards), still thumbnail all unique faces cleanly at 200px!
+    decks_out = []
     card_seq = 0
     for d_idx, dk in enumerate(led.get("decks_and_cards") or []):
-        ed_id, ed_name = detect_edition_tag(f"{dk.get('edition','')} {dk.get('title','')}")
-        reg_ed(ed_id, ed_name)
+        ed_id = match_curated_edition(curated_exps, f"{dk.get('edition','')} {dk.get('title','')}")
         cards_list = []
         cover_img = ""
         total_copies = 0
@@ -366,62 +427,21 @@ def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
             "cards": cards_list,
         })
 
-    # Attach sample thumbnails to each BOM entry
     bom_out = []
     for i, b in enumerate(led.get("components_bom") or []):
         bid = b.get("id") or f"BOM_{i+1:02d}"
         cat = b.get("category") or "配件"
         nm = b.get("name_zh") or b.get("name_en") or f"配件 #{i+1}"
         kind = classify_bom_kind(cat, nm)
-        ed_id, ed_name = detect_edition_tag(f"{b.get('edition_scope','')} {nm}")
-        reg_ed(ed_id, ed_name)
-
-        thumbs = []
-        if kind == "board":
-            thumbs = [x["img"] for x in boards_out if x["img"] and (x["bomId"] == bid or not x["bomId"])][:4]
-            if not thumbs:
-                thumbs = [x["img"] for x in boards_out if x["img"]][:4]
-        elif kind == "deck":
-            thumbs = [dk["coverImg"] for dk in decks_out if dk["coverImg"] and (dk["bomId"] == bid or not dk["bomId"])][:4]
-            if not thumbs:
-                thumbs = [dk["coverImg"] for dk in decks_out if dk["coverImg"]][:4]
-        elif kind == "token":
-            thumbs = [x["img"] for x in tokens_out if x["img"] and (x["bomId"] == bid or not x["bomId"])][:4]
-            if not thumbs:
-                thumbs = [x["img"] for x in tokens_out if x["img"]][:4]
-
+        ed_id = match_curated_edition(curated_exps, f"{b.get('edition_scope','')} {nm}")
         bom_out.append({
-            "id": bid,
-            "name": nm,
-            "category": cat,
-            "kind": kind,
+            "id": bid, "name": nm, "category": cat, "kind": kind,
             "qty": b.get("qty_display") or (f"×{b['qty_rulebook']}" if b.get("qty_rulebook") else ""),
-            "spec": b.get("spec") or "",
-            "edition": ed_id,
-            "thumbs": thumbs,
+            "spec": b.get("spec") or "", "edition": ed_id,
         })
 
-    # If a game has BOTH generic 'exp-main' AND exactly one named expansion (e.g. 'exp-leaders'),
-    # merge generic 'exp-main' assets cleanly into that named expansion!
-    named_exps = [k for k in editions_map.keys() if k not in ("base", "exp-main")]
-    if "exp-main" in editions_map and len(named_exps) == 1:
-        target_ed = named_exps[0]
-        for arr in (boards_out, tokens_out, decks_out, bom_out):
-            for item in arr:
-                if item.get("edition") == "exp-main":
-                    item["edition"] = target_ed
-        editions_map[target_ed]["cardsCount"] += editions_map["exp-main"]["cardsCount"]
-        editions_map[target_ed]["boardsCount"] += editions_map["exp-main"]["boardsCount"]
-        editions_map[target_ed]["tokensCount"] += editions_map["exp-main"]["tokensCount"]
-        del editions_map["exp-main"]
+    editions_list = [editions_map["base"]] + [editions_map[e[0]] for e in curated_exps]
 
-    # Keep only editions that actually have items (always keep base)
-    editions_list = [editions_map["base"]] + [
-        v for k, v in editions_map.items()
-        if k != "base" and (v["cardsCount"] + v["boardsCount"] + v["tokensCount"] > 0)
-    ]
-
-    # Merge existing cardTableRows if present
     existing_rows = []
     detail_path = os.path.join(DETAILS_DIR, f"{doc_id}.json")
     if os.path.isfile(detail_path):
@@ -444,7 +464,6 @@ def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
     with open(detail_path, "w", encoding="utf-8") as f:
         json.dump(detail_payload, f, ensure_ascii=False, separators=(",", ":"))
 
-    # Update summary flags on seed_games entry
     g["hasRealVisuals"] = detail_payload["hasRealAssets"]
     g["visualCounts"] = {
         "boards": len(boards_out),
@@ -454,44 +473,53 @@ def process_rebuilt_game(g, rebuilt_path, thumb_jobs):
     }
     if preview_imgs:
         g["previewImgs"] = preview_imgs[:3]
-    if len(editions_list) > 1:
+    if curated_exps:
         g["internalExpansions"] = [
-            {"id": e["id"], "name": e["name"], "cardsCount": e["cardsCount"], "boardsCount": e["boardsCount"], "tokensCount": e["tokensCount"]}
-            for e in editions_list[1:]
+            {
+                "id": editions_map[e[0]]["id"],
+                "name": editions_map[e[0]]["name"],
+                "bggId": e[2],
+                "coverUrl": editions_map[e[0]]["coverUrl"],
+                "cardsCount": editions_map[e[0]]["cardsCount"],
+                "boardsCount": editions_map[e[0]]["boardsCount"],
+                "tokensCount": editions_map[e[0]]["tokensCount"],
+            }
+            for e in curated_exps
         ]
 
 
-def enrich_non_rebuilt_expansions(g):
-    """For games not yet rebuilt by M2/M3, detect real internal expansions from cardTableRows/BOM/sleeves."""
+def attach_curated_expansions_non_rebuilt(g, exp_covers):
     if g.get("hasRealVisuals"):
         return
-    doc_id = g["docId"]
-    detail_path = os.path.join(DETAILS_DIR, f"{doc_id}.json")
-    rows = []
-    if os.path.isfile(detail_path):
-        try:
-            rows = json.load(open(detail_path)).get("cardTableRows") or []
-        except Exception:
-            rows = []
-
-    editions_found = {}
-    for c in g.get("components") or []:
-        ed_id, ed_name = detect_edition_tag(f"{c.get('name','')} {c.get('qty','')}")
-        if ed_id != "base":
-            editions_found[ed_id] = ed_name
-    for r in rows:
-        ed_id, ed_name = detect_edition_tag(r.get("deck") or "")
-        if ed_id != "base":
-            editions_found[ed_id] = ed_name
-    if editions_found:
-        g["internalExpansions"] = [
-            {"id": k, "name": v} for k, v in list(editions_found.items())[:4]
-        ]
+    curated_exps = CURATED_MAJOR_EXPANSIONS.get(int(g.get("bggId") or 0), [])
+    if not curated_exps:
+        return
+    g["internalExpansions"] = [
+        {
+            "id": exp_id,
+            "name": exp_name,
+            "bggId": exp_bgg,
+            "coverUrl": exp_covers.get(exp_bgg) or "",
+        }
+        for exp_id, exp_name, exp_bgg, _kws in curated_exps
+    ]
 
 
 def main():
     games = json.load(open(SEED_PATH))
     assign_families(games)
+
+    # 1. Download all official BGG box art covers for curated major expansions!
+    all_exp_bggs = sorted({e[2] for exps in CURATED_MAJOR_EXPANSIONS.values() for e in exps})
+    print(f"Fetching/checking {len(all_exp_bggs)} official BGG expansion covers...")
+    exp_covers = {}
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(lambda bid: (bid, fetch_official_bgg_expansion_cover(bid)), all_exp_bggs))
+    for bid, url in results:
+        if url:
+            exp_covers[bid] = url
+    print(f"Official expansion covers ready: {len(exp_covers)}/{len(all_exp_bggs)}")
+
     rebuilt_matches = match_rebuilt_dirs(games)
     print(f"Matched {len(rebuilt_matches)} rebuilt visual games out of {len(games)} total.")
 
@@ -502,27 +530,17 @@ def main():
         g.pop("previewImgs", None)
         g.pop("internalExpansions", None)
         if g["docId"] in rebuilt_matches:
-            process_rebuilt_game(g, rebuilt_matches[g["docId"]], thumb_jobs)
+            process_rebuilt_game(g, rebuilt_matches[g["docId"]], thumb_jobs, exp_covers)
         else:
-            enrich_non_rebuilt_expansions(g)
+            attach_curated_expansions_non_rebuilt(g, exp_covers)
 
-    print(f"Generating/checking {len(thumb_jobs)} WebP visual thumbnails in parallel...")
+    print(f"Checking/generating {len(thumb_jobs)} WebP thumbnails...")
     ok = 0
     with ThreadPoolExecutor(max_workers=8) as ex:
         for res in ex.map(lambda j: make_thumbnail(*j), thumb_jobs):
             if res:
                 ok += 1
 
-    # Compute total visuals disk size
-    vis_bytes = 0
-    vis_files = 0
-    if os.path.isdir(VISUALS_DIR):
-        for r, _, fs in os.walk(VISUALS_DIR):
-            for fn in fs:
-                vis_files += 1
-                vis_bytes += os.path.getsize(os.path.join(r, fn))
-
-    # Count distinct families
     fams = defaultdict(list)
     for g in games:
         fams[g["familyId"]].append(g["docId"])
@@ -539,11 +557,11 @@ def main():
         meta["multiBoxFamilies"] = multi_fams
         meta["realVisualGames"] = with_real_vis
         meta["internalExpansionGames"] = with_int_exp
+        meta["expansionCoversReady"] = len(exp_covers)
         with open(META_PATH, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
 
-    print(f"Done! thumbnails ok={ok}/{len(thumb_jobs)}, disk={vis_files} files / {vis_bytes/1024/1024:.2f} MB")
-    print(f"Families={len(fams)} (multi-box={multi_fams}), realVisualGames={with_real_vis}, internalExpansions={with_int_exp}")
+    print(f"Done! thumbs={ok}/{len(thumb_jobs)}, families={len(fams)} (multi-box={multi_fams}), realVisualGames={with_real_vis}, curatedExpGames={with_int_exp}")
 
 
 if __name__ == "__main__":

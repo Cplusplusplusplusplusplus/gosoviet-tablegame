@@ -25,6 +25,7 @@
         </nav>
       </div>
       <div class="topbar-actions">
+        <button id="ticketsTopBtn" class="btn btn-ghost btn-sm" type="button" title="查看或提交修改工单">✎ 工单 <span id="ticketsTopBadge" class="ticket-count-badge" hidden>0</span></button>
         <button id="addGameBtn" class="btn btn-ghost btn-sm" type="button">＋ 新增</button>
         <button id="editModeBtn" class="btn btn-ghost btn-sm" type="button">编辑</button>
         <button id="exportJsonBtn" class="btn btn-ghost btn-sm" type="button" hidden>导出</button>
@@ -203,6 +204,77 @@
           <button type="submit" class="btn btn-primary">入架</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 任意页面右下角悬浮：修改工单快捷入口 -->
+  <button id="ticketFab" class="ticket-fab" type="button" title="记录当前页面的修改意见，便于后续统一修改">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+    <span>修改工单</span>
+    <span id="ticketFabBadge" class="ticket-count-badge" hidden>0</span>
+  </button>
+
+  <!-- 修改工单抽屉弹窗（提交新工单 + 全部工单统一管理 + 一键复制 Markdown） -->
+  <div id="ticketOverlay" class="modal-overlay modal-overlay-ticket" hidden>
+    <div class="modal-sheet modal-sheet-ticket" role="dialog" aria-modal="true" aria-labelledby="ticketModalTitle">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker">全站意见记录 · 自动定位当前页面与游戏</div>
+          <h2 id="ticketModalTitle">修改工单</h2>
+        </div>
+        <button id="closeTicketBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="ticket-tabs-bar">
+        <button class="ticket-tab active" data-ticket-tab="new" type="button">＋ 提新工单</button>
+        <button class="ticket-tab" data-ticket-tab="list" type="button">全部工单 (<span id="ticketListTotal">0</span>)</button>
+      </div>
+      <div id="ticketTabNew" class="modal-body">
+        <div class="ticket-ctx-box">
+          <div class="ticket-ctx-label">自动关联当前页面</div>
+          <div id="ticketCtxText" class="ticket-ctx-val"></div>
+        </div>
+        <form id="ticketForm" class="ticket-form">
+          <div class="ticket-field-label">问题类型</div>
+          <div class="pill-row" id="ticketCatPills">
+            <button type="button" class="pill clickable active" data-tcat="封面/图片错误">封面/图片错误</button>
+            <button type="button" class="pill clickable" data-tcat="扩展拆分/归并">扩展拆分/归并</button>
+            <button type="button" class="pill clickable" data-tcat="配件/牌表缺失">配件/牌表缺失</button>
+            <button type="button" class="pill clickable" data-tcat="数据/排名/名称">数据/排名/名称</button>
+            <button type="button" class="pill clickable" data-tcat="交互/页面优化">交互/页面优化</button>
+            <button type="button" class="pill clickable" data-tcat="其他">其他</button>
+          </div>
+          <div class="ticket-prio-row">
+            <span class="ticket-field-label" style="margin:0">优先级：</span>
+            <label class="check-item"><input type="radio" name="priority" value="normal" checked> 普通</label>
+            <label class="check-item"><input type="radio" name="priority" value="p0"> 优先 (P0)</label>
+          </div>
+          <label class="field">
+            <span>修改意见（支持 Ctrl+Enter 快速提交）*</span>
+            <textarea id="ticketNoteInput" name="note" rows="4" required placeholder="例如：太空堡垒卡拉狄加的飞马座扩展封面不对，建议换成官方盒绘；或某个配件数量需要调整…"></textarea>
+          </label>
+          <div class="form-actions">
+            <button type="button" id="ticketSwitchToListBtn" class="btn btn-ghost btn-sm">查看已有工单</button>
+            <button type="submit" class="btn btn-gold">记录这条修改工单</button>
+          </div>
+        </form>
+      </div>
+      <div id="ticketTabList" class="modal-body" hidden>
+        <div class="ticket-list-toolbar">
+          <div class="pill-row" id="ticketFilterPills">
+            <button type="button" class="pill clickable active" data-tstatus="open">待处理</button>
+            <button type="button" class="pill clickable" data-tstatus="done">已完成</button>
+            <button type="button" class="pill clickable" data-tstatus="all">全部</button>
+          </div>
+          <div class="pill-row">
+            <button type="button" id="copyTicketsMdBtn" class="btn btn-gold btn-sm">复制待修汇总 (Markdown)</button>
+            <button type="button" id="exportTicketsJsonBtn" class="btn btn-ghost btn-sm">导出 JSON</button>
+            <label class="btn btn-ghost btn-sm" style="cursor:pointer">导入<input id="importTicketsInput" type="file" accept=".json,application/json" hidden></label>
+          </div>
+        </div>
+        <div id="ticketItemsList" class="ticket-items-list"></div>
+      </div>
     </div>
   </div>
 
