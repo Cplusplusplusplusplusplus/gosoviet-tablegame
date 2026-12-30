@@ -1079,8 +1079,8 @@ table.clean-table tr.clickable:hover { background: #F7F3EA; cursor: pointer; }
   <div class="modal-box">
     <div class="modal-stage">
       <div class="flip-wrap" id="flip-wrap" onclick="flipModalCard()">
-        <div class="flip-face flip-front"><img id="m-front" src="" alt=""></div>
-        <div class="flip-face flip-back"><img id="m-back" src="" alt=""></div>
+        <div class="flip-face flip-front"><img id="m-front" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt=""></div>
+        <div class="flip-face flip-back"><img id="m-back" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt=""></div>
       </div>
       <div class="flip-hint" id="flip-hint" style="display:none">点击牌面或按空格键 3D 翻转查看卡背</div>
     </div>
@@ -1521,8 +1521,8 @@ function showModal() {
   modalHasBack = Boolean(item.back_img && IMGS[item.back_img]);
   const wrap = document.getElementById('flip-wrap');
   wrap.classList.remove('flipped');
-  document.getElementById('m-front').src = IMGS[item.img] || '';
-  document.getElementById('m-back').src = modalHasBack ? IMGS[item.back_img] : '';
+  document.getElementById('m-front').src = IMGS[item.img] || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  document.getElementById('m-back').src = modalHasBack ? IMGS[item.back_img] : 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   document.getElementById('flip-hint').style.display = modalHasBack ? 'block' : 'none';
   document.getElementById('m-flip-btn').style.display = modalHasBack ? 'inline-block' : 'none';
   document.getElementById('m-flip-btn').textContent = '3D 翻转看卡背';

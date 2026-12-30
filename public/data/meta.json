@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-29T13:26:17Z",
+  "generatedAt": "2026-12-30T01:27:44Z",
   "totalGames": 403,
   "ownedGames": 386,
   "coversExported": 403,
@@ -20,29 +20,5 @@
   ],
   "bggBound": 397,
   "bggMissing": 6,
-  "legacyDocIdRedirects": {
-    "name-2": "bgg-350637",
-    "name-3": "bgg-922",
-    "name-8": "bgg-231267",
-    "name-9": "bgg-357028",
-    "name-10": "bgg-111341",
-    "name-tcg": "bgg-2165",
-    "name-12": "bgg-366456",
-    "name-1400": "bgg-300300",
-    "name-14": "bgg-163098",
-    "name-16": "bgg-395133",
-    "name-17": "bgg-350948",
-    "name-19": "bgg-212445",
-    "name-20": "bgg-1382",
-    "name-21": "bgg-358896",
-    "name-22": "bgg-207016",
-    "name-23": "bgg-17025",
-    "name-25": "bgg-194517",
-    "name-27": "bgg-346937",
-    "name-4": "bgg-177524",
-    "name-6": "bgg-227072",
-    "name-18": "bgg-102794",
-    "name-24": "bgg-331401",
-    "name-26": "bgg-293889"
-  }
+  "legacyDocIdRedirects": {}
 }

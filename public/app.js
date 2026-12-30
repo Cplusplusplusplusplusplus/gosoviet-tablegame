@@ -17,6 +17,23 @@ const LOCAL_OVERRIDE_KEY = 'gosoviet_preview_overrides_v1';
 const LOCAL_DELETED_KEY = 'gosoviet_preview_deleted_v1';
 const LOCAL_ADMIN_KEY = 'gosoviet_preview_admin_v1';
 const SHELF_INITIAL_LIMIT = 24;
+const TRANSPARENT_PX = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const CLOSE_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+const META_FIRESTORE_KEYS = [
+  'schemaVersion', 'generatedAt', 'totalGames', 'ownedGames',
+  'coversExported', 'coversMissing', 'coversTotalMB', 'driveMatched',
+  'ttsMatched', 'gamesWithRulebooks', 'rulebooksTotal', 'models3dTotal',
+  'seedSizeKB', 'locations',
+];
+
+function sanitizeMetaForFirestore(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  const out = {};
+  for (const k of META_FIRESTORE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(meta, k)) out[k] = meta[k];
+  }
+  return out;
+}
 
 const state = {
   mode: 'preview', // 'firestore' | 'preview'
@@ -214,6 +231,7 @@ async function init() {
     const seed = await fetchSeedGames();
     state.games = applyPreviewLocalChanges(seed);
     renderAll();
+    openGameFromUrl();
   }
 }
 
@@ -242,6 +260,7 @@ async function initFirebase() {
       state.user = user || null;
       await loadFirestoreGames();
       renderAll();
+      openGameFromUrl();
     });
   } catch (err) {
     console.error('Firebase init failed:', err);
@@ -294,8 +313,9 @@ async function seedAllToFirestore() {
       await batch.commit();
       if (btn) btn.textContent = `导入中 ${Math.min(i + chunkSize, seed.length)}/${seed.length}…`;
     }
-    if (state.meta) {
-      await fsMod.setDoc(fsMod.doc(db, 'meta', 'summary'), state.meta, { merge: true });
+    const cleanMeta = sanitizeMetaForFirestore(state.meta);
+    if (cleanMeta) {
+      await fsMod.setDoc(fsMod.doc(db, 'meta', 'summary'), cleanMeta, { merge: true });
     }
     state.firestoreEmpty = false;
     await loadFirestoreGames();
@@ -329,6 +349,8 @@ async function syncSeedUpdatesToFirestore() {
         bggId: s.bggId || cur.bggId || null,
         enName: cur.enName || s.enName || '',
         coverUrl: s.coverUrl || cur.coverUrl || '',
+        rank: s.rank ?? null,
+        rankBucket: s.rankBucket || '',
         bucket: normalizeBucket(s.bucket),
         private: Boolean(cur.private),
         status: cur.status || s.status || '',
@@ -355,8 +377,9 @@ async function syncSeedUpdatesToFirestore() {
       await batch.commit();
       if (btn) btn.textContent = `同步中 ${Math.min(i + chunkSize, ops.length)}/${ops.length}…`;
     }
-    if (state.meta) {
-      await fsMod.setDoc(fsMod.doc(db, 'meta', 'summary'), state.meta, { merge: true });
+    const cleanMeta = sanitizeMetaForFirestore(state.meta);
+    if (cleanMeta) {
+      await fsMod.setDoc(fsMod.doc(db, 'meta', 'summary'), cleanMeta, { merge: true });
     }
     await loadFirestoreGames();
     renderAll();
@@ -473,14 +496,17 @@ function renderTopbar() {
 function renderBanner() {
   const bar = $('#bannerBar');
   if (state.mode === 'firestore' && state.firestoreEmpty) {
-    bar.hidden = false;
-    bar.className = 'banner-bar';
-    bar.innerHTML = isAdmin()
-      ? `<span>Firestore 数据库当前为空，目前展示本地种子数据（${state.games.length} 款）。</span>
-         <button id="seedFirestoreBtn" class="btn btn-primary btn-sm" type="button">一键导入种子数据到 Firestore</button>`
-      : `<span>当前为只读预览（云端数据库尚未完成初始化导入）。</span>`;
-    const seedBtn = $('#seedFirestoreBtn');
-    if (seedBtn) seedBtn.addEventListener('click', seedAllToFirestore);
+    if (isAdmin()) {
+      bar.hidden = false;
+      bar.className = 'banner-bar';
+      bar.innerHTML = `<span>Firestore 数据库当前为空，目前展示本地种子数据（${state.games.length} 款）。</span>
+         <button id="seedFirestoreBtn" class="btn btn-primary btn-sm" type="button">一键导入种子数据到 Firestore</button>`;
+      const seedBtn = $('#seedFirestoreBtn');
+      if (seedBtn) seedBtn.addEventListener('click', seedAllToFirestore);
+    } else {
+      bar.hidden = true;
+      bar.innerHTML = '';
+    }
   } else if (state.mode === 'preview') {
     bar.hidden = false;
     bar.className = 'banner-bar warn';
@@ -499,7 +525,12 @@ function renderBanner() {
     }
   } else if (state.mode === 'firestore' && isAdmin() && state.meta) {
     const redirects = state.meta.legacyDocIdRedirects || {};
-    const needsSync = state.games.some((g) => g.bucket === 'american' || Object.prototype.hasOwnProperty.call(redirects, g.docId));
+    const dirtyRankIds = new Set(['bgg-409324', 'bgg-423151', 'bgg-421240', 'bgg-418518', 'bgg-426536']);
+    const needsSync = state.games.some((g) =>
+      g.bucket === 'american' ||
+      Object.prototype.hasOwnProperty.call(redirects, g.docId) ||
+      (dirtyRankIds.has(g.docId) && g.rank != null)
+    );
     if (needsSync) {
       bar.hidden = false;
       bar.className = 'banner-bar';
@@ -768,8 +799,50 @@ function renderPhysical() {
   });
 }
 
+/* ─── Deep Link Routing (?game=<id> or /game/<id>) ─── */
+function getGameLinkSlug(g) {
+  if (!g) return '';
+  return g.bggId ? String(g.bggId) : String(g.docId || '');
+}
+
+function getGameShareUrl(g) {
+  const slug = getGameLinkSlug(g);
+  return `${window.location.origin}/game/${encodeURIComponent(slug)}`;
+}
+
+function extractGameTokenFromUrl() {
+  const m = window.location.pathname.match(/^\/game\/([^/]+)\/?$/);
+  if (m && m[1]) return decodeURIComponent(m[1]).trim();
+  const q = new URLSearchParams(window.location.search).get('game');
+  return q ? q.trim() : '';
+}
+
+function findGameByToken(token) {
+  if (!token) return null;
+  const low = token.toLowerCase();
+  const pool = state.games.filter((g) => !g.private || isAdmin());
+  return (
+    pool.find((g) => String(g.bggId || '') === token) ||
+    pool.find((g) => String(g.docId || '').toLowerCase() === low) ||
+    pool.find((g) => String(g.docId || '').toLowerCase() === `bgg-${low}`) ||
+    null
+  );
+}
+
+function openGameFromUrl() {
+  const token = extractGameTokenFromUrl();
+  if (!token) {
+    if (state.selectedId) closeDetail({ updateUrl: false });
+    return;
+  }
+  const hit = findGameByToken(token);
+  if (hit && state.selectedId !== hit.docId) {
+    openDetail(hit.docId, 'overview', { pushUrl: false });
+  }
+}
+
 /* ─── Detail Modal ─── */
-function openDetail(docId, subtab = 'overview') {
+function openDetail(docId, subtab = 'overview', { pushUrl = true } = {}) {
   const g = state.games.find((x) => x.docId === docId);
   if (!g) return;
   state.selectedId = docId;
@@ -783,10 +856,12 @@ function openDetail(docId, subtab = 'overview') {
   state.selectedSubtab = subtab;
 
   const cov = $('#detailCover');
+  cov.onerror = () => { cov.src = TRANSPARENT_PX; cov.hidden = true; };
   if (g.coverUrl) {
     cov.src = g.coverUrl;
     cov.hidden = false;
   } else {
+    cov.src = TRANSPARENT_PX;
     cov.hidden = true;
   }
   $('#detailTitle').textContent = displayTitle(g);
@@ -796,14 +871,26 @@ function openDetail(docId, subtab = 'overview') {
 
   $('#detailOverlay').hidden = false;
   document.body.style.overflow = 'hidden';
+  if (pushUrl) {
+    const slug = getGameLinkSlug(g);
+    const nextUrl = `/game/${encodeURIComponent(slug)}`;
+    if (window.location.pathname + window.location.search !== nextUrl) {
+      history.pushState({ gameId: docId }, '', nextUrl);
+    }
+  }
   renderDetailSubtab();
 }
 
-function closeDetail() {
+function closeDetail({ updateUrl = true } = {}) {
   $('#detailOverlay').hidden = true;
+  const cov = $('#detailCover');
+  if (cov) { cov.src = TRANSPARENT_PX; cov.hidden = true; }
   document.body.style.overflow = '';
   state.selectedId = null;
   state.selectedDraft = null;
+  if (updateUrl && extractGameTokenFromUrl()) {
+    history.pushState({}, '', '/');
+  }
 }
 
 function renderDetailSubtab() {
@@ -964,7 +1051,7 @@ function renderRulesTab(g, editable) {
           <div class="dyn-row link" data-idx="${idx}">
             <input placeholder="标题" value="${esc(l.title || '')}" data-lk="title">
             <input placeholder="https://..." value="${esc(l.url || '')}" data-lk="url">
-            <button class="icon-btn" type="button" data-del-link="${idx}" title="移除">✕</button>
+            <button class="icon-btn" type="button" data-del-link="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
           </div>` : `
           <div class="list-card">
             <div class="list-card-main">
@@ -1048,7 +1135,7 @@ function renderPhysicalTab(g, editable) {
           <input placeholder="尺寸如 63.5×88" value="${esc(s.sizeMm || '')}" data-sk="sizeMm">
           <input type="number" min="0" placeholder="张数" value="${esc(s.count ?? '')}" data-sk="count">
           <input placeholder="备注 / 品牌" value="${esc(s.note || '')}" data-sk="note">
-          <button class="icon-btn" type="button" data-del-sleeve="${idx}" title="移除">✕</button>
+          <button class="icon-btn" type="button" data-del-sleeve="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
         </div>` : `
         <div class="list-card">
           <div class="list-card-main">
@@ -1068,7 +1155,7 @@ function renderPhysicalTab(g, editable) {
           <input placeholder="配件名" value="${esc(c.name || '')}" data-ck="name">
           <input type="number" min="0" placeholder="数量" value="${esc(c.count ?? '')}" data-ck="count">
           <input placeholder="材质 / 颜色 / 说明" value="${esc(c.note || '')}" data-ck="note">
-          <button class="icon-btn" type="button" data-del-comp="${idx}" title="移除">✕</button>
+          <button class="icon-btn" type="button" data-del-comp="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
         </div>` : `
         <div class="list-card">
           <div class="list-card-main">
@@ -1170,7 +1257,7 @@ function renderCardsTab(g, editable) {
           <select data-mk="printStatus">
             ${Object.entries(PRINT_STATUS_LABELS).map(([k, v]) => `<option value="${k}" ${m.printStatus === k ? 'selected' : ''}>${v}</option>`).join('')}
           </select>
-          <button class="icon-btn" type="button" data-del-model="${idx}" title="移除">✕</button>
+          <button class="icon-btn" type="button" data-del-model="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
         </div>` : `
         <div class="list-card">
           <div class="list-card-main">
@@ -1190,7 +1277,7 @@ function renderCardsTab(g, editable) {
         <div class="dyn-row link" data-gidx="${idx}">
           <input placeholder="说明" value="${esc(img.caption || '')}" data-gk="caption">
           <input placeholder="https://..." value="${esc(img.url || '')}" data-gk="url">
-          <button class="icon-btn" type="button" data-del-gallery="${idx}" title="移除">✕</button>
+          <button class="icon-btn" type="button" data-del-gallery="${idx}" title="移除">${CLOSE_ICON_SVG}</button>
         </div>` : `
         <div class="list-card">
           <div class="list-card-main">
@@ -1442,10 +1529,35 @@ function bindEvents() {
     }
   });
 
-  $('#closeDetailBtn').addEventListener('click', closeDetail);
+  $('#closeDetailBtn').addEventListener('click', () => closeDetail());
+  const copyBtn = $('#copyDetailLinkBtn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      if (!state.selectedDraft) return;
+      const shareUrl = getGameShareUrl(state.selectedDraft);
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast(`已复制直达链接：${shareUrl}`);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast(`已复制直达链接：${shareUrl}`);
+      }
+    });
+  }
   $('#detailOverlay').addEventListener('click', (e) => {
     if (e.target.id === 'detailOverlay') closeDetail();
   });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('#detailOverlay').hidden) closeDetail();
+    else if (!$('#addOverlay').hidden) $('#addOverlay').hidden = true;
+  });
+  window.addEventListener('popstate', () => openGameFromUrl());
   $$('.subtab').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedSubtab = btn.dataset.subtab;

@@ -74,7 +74,13 @@ def find_cover_image(game_dir: Path, doc: Dict[str, Any]) -> str:
 
 
 def inject_showroom_nav(html_text: str) -> str:
-    """Add subtle return links to /unbox/ on both closed-box stage and opened tabletop rail."""
+    """Add subtle return links to /unbox/ and eliminate empty src="" modal placeholders."""
+    blank_px = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    html_text = html_text.replace('id="m-front" src=""', f'id="m-front" src="{blank_px}"')
+    html_text = html_text.replace('id="m-back" src=""', f'id="m-back" src="{blank_px}"')
+    html_text = html_text.replace("IMGS[item.img] || ''", f"IMGS[item.img] || '{blank_px}'")
+    html_text = html_text.replace("modalHasBack ? IMGS[item.back_img] : ''", f"modalHasBack ? IMGS[item.back_img] : '{blank_px}'")
+
     # 1. Add a quiet back-to-showroom bar at top-left of the closed box screen
     nav_css = """
 .showroom-float-back {
@@ -328,7 +334,7 @@ main {{
 </header>
 <main>
   <div class="intro-strip">
-    <span>当前已上线 <strong>{ready_cnt}</strong> 盒高清交互开盒图鉴（全库共 {total_library_count} 款桌游持续批量补全中）</span>
+    <span>当前已上线 <strong>{ready_cnt}</strong> 盒高清交互开盒图鉴（公开桌游库共 {total_library_count} 款，持续补全中）</span>
     <span>支持单卡 3D 正反面翻转、3D 网格精准裁边版图、圆片/六边形/旗帜实物外形指示物</span>
   </div>
   <section class="shelf-grid" id="grid"></section>
@@ -372,12 +378,13 @@ def main() -> None:
     for old in GAMES_OUT_DIR.glob("*.html"):
         old.unlink()
 
-    total_library_count = 408
+    total_library_count = 265
     seed_bgg_by_drive: Dict[str, int] = {}
     if SEED_JSON.exists():
         try:
             seed_list = json.loads(SEED_JSON.read_text(encoding="utf-8"))
-            total_library_count = len(seed_list)
+            # Match public site count (non-private games) so visitors see consistent numbers across pages
+            total_library_count = sum(1 for sg in seed_list if not sg.get("private"))
             for sg in seed_list:
                 did = sg.get("gdriveFolderId") or ""
                 if not did and sg.get("gdriveFolderUrl"):

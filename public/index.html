@@ -110,13 +110,18 @@
     <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
       <div class="modal-header">
         <div class="modal-title-wrap">
-          <img id="detailCover" class="detail-cover" alt="" hidden>
+          <img id="detailCover" class="detail-cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" hidden>
           <div>
             <h2 id="detailTitle">桌游详情</h2>
             <p id="detailSubtitle" class="detail-subtitle"></p>
           </div>
         </div>
-        <button id="closeDetailBtn" class="icon-btn" type="button" aria-label="关闭">✕</button>
+        <div class="modal-header-actions">
+          <button id="copyDetailLinkBtn" class="btn btn-ghost btn-sm" type="button" title="复制本款桌游直达链接">分享链接</button>
+          <button id="closeDetailBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)" title="关闭 (Esc)">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
       </div>
 
       <div class="subtabs" role="tablist" aria-label="详情标签">
@@ -143,7 +148,9 @@
     <div class="modal-sheet modal-sheet-sm" role="dialog" aria-modal="true" aria-labelledby="addTitle">
       <div class="modal-header">
         <h2 id="addTitle">新增桌游</h2>
-        <button id="closeAddBtn" class="icon-btn" type="button" aria-label="关闭">✕</button>
+        <button id="closeAddBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)" title="关闭 (Esc)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
       </div>
       <form id="addForm" class="modal-body form-grid">
         <label class="field span-2">

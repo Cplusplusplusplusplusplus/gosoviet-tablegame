@@ -159,6 +159,26 @@ def main() -> None:
                     covers_added += 1
 
     final_games = [g for g in games if g["docId"] not in to_remove]
+
+    # 3. Sanity-validate BGG overall ranks (prevent polluted sub-ranks / duplicate overall ranks)
+    from collections import Counter as _RankCounter
+    rank_counts = _RankCounter(int(g["rank"]) for g in final_games if g.get("rank"))
+    dirty_ranks_cleared = 0
+    for g in final_games:
+        r = g.get("rank")
+        if not r:
+            continue
+        r_int = int(r)
+        jr = (g.get("jishi") or {}).get("jrank")
+        is_dup = rank_counts[r_int] > 1
+        # A genuine BGG Top-1000 game never lacks weight unless it's a verified brand-new blockbuster (e.g. jrank <= 500)
+        is_suspicious_top = (r_int <= 1000 and not g.get("weight") and (not jr or int(jr) > 1000))
+        if is_dup or is_suspicious_top:
+            print(f"  [rank-guard] Clearing anomalous rank #{r_int} on {g['docId']} ({g.get('zhName') or g.get('name')})")
+            g["rank"] = None
+            g["rankBucket"] = ""
+            dirty_ranks_cleared += 1
+
     # Ensure deterministic unique docIds & clean sort
     seen = set()
     for g in final_games:

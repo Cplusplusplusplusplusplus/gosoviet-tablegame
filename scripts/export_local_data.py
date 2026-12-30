@@ -472,6 +472,19 @@ def main() -> None:
         }
         exported_games.append(rec)
 
+    # Guard against polluted sub-ranks or duplicate overall BGG ranks
+    from collections import Counter as _RankCounter
+    _rc = _RankCounter(int(r["rank"]) for r in exported_games if r.get("rank"))
+    for _r in exported_games:
+        _rk = _r.get("rank")
+        if not _rk:
+            continue
+        _rk_i = int(_rk)
+        _jr = (_r.get("jishi") or {}).get("jrank")
+        if _rc[_rk_i] > 1 or (_rk_i <= 1000 and not _r.get("weight") and (not _jr or int(_jr) > 1000)):
+            _r["rank"] = None
+            _r["rankBucket"] = ""
+
     # Sort neatly by rank (known first) then name
     exported_games.sort(key=lambda r: (0 if (r["rank"] and r["rank"] > 0) else 1, r["rank"] or 999999, r["name"].lower()))
 
