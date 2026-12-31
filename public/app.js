@@ -10,8 +10,9 @@ const PENTAGON_WALLS = [
 ];
 
 const DIFF_LABELS = { easy: '简单', medium: '中等', hard: '困难' };
-const STATUS_LABELS = { own: '已拥有', want: '想玩/想买', '': '收藏中' };
+const STATUS_LABELS = { own: '已拥有', want: '想玩/想买', sold: '曾经拥有（已出）', '': '收藏中' };
 const ROLE_LABELS = { base: '基础版', expansion: '扩展包', variant: '衍生·换皮' };
+const EDITION_PRESETS = ['中文基础版', '英文版', '豪华/KS版', '第二版/新版', '定制/重绘版', '便携版'];
 const LOCAL_OVERRIDE_KEY = 'gosoviet_personal_overrides_v2';
 const LOCAL_DELETED_KEY = 'gosoviet_personal_deleted_v2';
 const LOCAL_TICKETS_KEY = 'gosoviet_work_tickets_v1';
@@ -116,15 +117,44 @@ function renderCoverImg(g, cls = '') {
   return `<div class="cover-placeholder">${esc(title)}</div>`;
 }
 
-/* ─── Personal Browser Storage (Zero-Login Edits) ─── */
+/* ─── Personal Storage + Backend Sync (Zero-Login Edits, Sold Archive, Multi-Copy) ─── */
 function loadOverrides() { try { return JSON.parse(localStorage.getItem(LOCAL_OVERRIDE_KEY) || '{}'); } catch { return {}; } }
-function saveOverride(docId, gameObj) { const m = loadOverrides(); m[docId] = gameObj; localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(m)); }
+function saveOverride(docId, gameObj, { sync = true } = {}) {
+  const m = loadOverrides();
+  m[docId] = gameObj;
+  localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(m));
+  if (sync) {
+    const patch = {
+      status: gameObj.status || 'own',
+      soldAt: gameObj.soldAt || null,
+      ownedCopies: Array.isArray(gameObj.ownedCopies) ? gameObj.ownedCopies : [],
+      location: gameObj.location || '',
+      bucket: normalizeBucket(gameObj.bucket),
+      notes: gameObj.notes || '',
+      sleeves: Boolean(gameObj.sleeves),
+      organizer: Boolean(gameObj.organizer),
+      upgrades: Boolean(gameObj.upgrades),
+      zhName: gameObj.zhName || gameObj.name || '',
+      enName: gameObj.enName || '',
+    };
+    fetch(`/api/overrides/${encodeURIComponent(docId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }
+}
 function loadDeleted() { try { return new Set(JSON.parse(localStorage.getItem(LOCAL_DELETED_KEY) || '[]')); } catch { return new Set(); } }
 function markDeleted(docId) {
   const s = loadDeleted(); s.add(docId);
   localStorage.setItem(LOCAL_DELETED_KEY, JSON.stringify(Array.from(s)));
   const m = loadOverrides(); delete m[docId];
   localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(m));
+  fetch('/api/overrides', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ overrides: m, deleted: Array.from(s) }),
+  }).catch(() => {});
 }
 function mergeLocalEdits(seedGames) {
   const overrides = loadOverrides();
@@ -140,6 +170,18 @@ function mergeLocalEdits(seedGames) {
     }
   }
   return Array.from(byId.values());
+}
+
+function shortPlayerBadge(g) {
+  if (!g) return '';
+  if (g.playerRange && String(g.playerRange).trim()) {
+    return String(g.playerRange).trim().replace(/\s+/g, '').replace('–', '-');
+  }
+  if (g.minPlayers && g.maxPlayers) {
+    return g.minPlayers === g.maxPlayers ? `${g.minPlayers}人` : `${g.minPlayers}-${g.maxPlayers}人`;
+  }
+  if (g.bestPlayers) return `${g.bestPlayers}人`;
+  return '';
 }
 
 /* ─── Deep Link Routing ─── */
@@ -244,6 +286,8 @@ function getFilteredGames() {
   const query = q.trim().toLowerCase();
 
   return state.games.filter((g) => {
+    // Keep sold games tucked away in the "曾经拥有" archive view
+    if (g.status === 'sold') return false;
     if (query) {
       const hay = [
         g.name, g.zhName, g.enName, g.familyName, g.bggId, g.location, g.edition,
@@ -329,18 +373,147 @@ function setActiveView(viewName) {
 }
 
 function renderAll() {
-  $('#brandCount').textContent = `${state.games.length} 盒`;
+  const activeCount = state.games.filter((g) => g.status !== 'sold').length;
+  const soldGames = state.games.filter((g) => g.status === 'sold');
+  $('#brandCount').textContent = `${activeCount} 款`;
   $('#editModeBtn').classList.toggle('active-toggle', state.editMode);
   $('#editModeBtn').textContent = state.editMode ? '退出编辑' : '编辑';
   $('#exportJsonBtn').hidden = !state.editMode;
   $('#clearFiltersBtn').hidden = !Object.values(state.filters).some(Boolean);
 
+  const soldBtn = $('#openSoldViewBtn');
+  if (soldBtn) {
+    soldBtn.hidden = soldGames.length === 0;
+    const sc = $('#soldCountFoot');
+    if (sc) sc.textContent = String(soldGames.length);
+  }
+
   renderPentagonRoom();
   renderCollection();
+  renderSoldView();
   if (state.activeView === 'detail' && state.selectedId) {
     renderTabletopPage();
   }
 }
+
+function renderSoldView() {
+  const el = $('#soldList');
+  if (!el) return;
+  const sold = state.games.filter((g) => g.status === 'sold');
+  if (!sold.length) {
+    el.innerHTML = '<div class="empty-state">暂无已出桌游</div>';
+    return;
+  }
+  el.innerHTML = sold.map((g) => {
+    const bm = bucketMeta(g.bucket);
+    const dt = (g.soldAt || '').slice(0, 10);
+    return `<div class="coll-row" style="cursor:default">
+      ${renderCoverImg(g, 'coll-thumb')}
+      <div class="coll-main">
+        <div class="coll-title">${esc(displayTitle(g))}</div>
+        <div class="coll-sub">${esc([bm.short, dt ? `已出 ${dt}` : '曾经拥有'].filter(Boolean).join(' · '))}</div>
+      </div>
+      <div class="pill-row">
+        <button class="btn btn-ghost btn-sm" data-sold-open="${esc(g.docId)}" type="button">查看</button>
+        <button class="btn btn-gold btn-sm" data-sold-restore="${esc(g.docId)}" type="button">恢复到书架</button>
+      </div>
+    </div>`;
+  }).join('');
+  $$('[data-sold-open]', el).forEach((b) => b.addEventListener('click', () => openTabletop(b.dataset.soldOpen)));
+  $$('[data-sold-restore]', el).forEach((b) => b.addEventListener('click', () => toggleGameSold(b.dataset.soldRestore, false)));
+}
+
+function toggleGameSold(docId, makeSold) {
+  const g = state.games.find((x) => x.docId === docId);
+  if (!g) return;
+  g.status = makeSold ? 'sold' : 'own';
+  g.soldAt = makeSold ? new Date().toISOString() : null;
+  g.updatedAt = new Date().toISOString();
+  saveOverride(g.docId, g);
+  if (state.selectedDraft && state.selectedDraft.docId === docId) {
+    state.selectedDraft.status = g.status;
+    state.selectedDraft.soldAt = g.soldAt;
+  }
+  renderAll();
+  showToast(makeSold ? `已移入「曾经拥有」：${displayTitle(g)}` : `已恢复到书架：${displayTitle(g)}`);
+  if (makeSold && state.activeView === 'detail') closeTabletop();
+}
+
+function openCopiesModal(g) {
+  if (!g) return;
+  const realGame = state.games.find((x) => x.docId === g.docId) || g;
+  if (!Array.isArray(realGame.ownedCopies)) realGame.ownedCopies = [];
+  $('#copiesModalKicker').textContent = `${displayTitle(realGame)} · 多盒版本管理`;
+  $('#copiesModalTitle').textContent = `我拥有的版本（${realGame.ownedCopies.length || 1}）`;
+
+  const paint = () => {
+    const list = realGame.ownedCopies || [];
+    const listHtml = list.length
+      ? list.map((cp, idx) => `
+          <div class="copy-item-row">
+            <div>
+              <div style="font-weight:600;color:var(--ink)">${esc(cp.editionName || '版本')}</div>
+              <div style="font-size:11.5px;color:var(--ink-3)">${esc([cp.location, cp.note].filter(Boolean).join(' · ') || '未填位置/备注')}</div>
+            </div>
+            <button class="btn btn-danger btn-sm" data-del-copy="${idx}" type="button">删除</button>
+          </div>`).join('')
+      : '<div class="empty-state" style="padding:14px">目前默认 1 盒基础版，点击下方快捷添加多个不同版本。</div>';
+
+    $('#copiesModalBody').innerHTML = `
+      <div style="margin-bottom:12px">${listHtml}</div>
+      <div class="ticket-field-label" style="margin-bottom:6px">快捷选择版本：</div>
+      <div class="pill-row" id="copyPresetPills" style="margin-bottom:10px">
+        ${EDITION_PRESETS.map((p) => `<button type="button" class="pill clickable" data-cp-preset="${esc(p)}">${esc(p)}</button>`).join('')}
+      </div>
+      <form id="addCopyForm" class="form-grid">
+        <label class="field span-2"><span>版本名称 *</span><input id="copyNameInput" required placeholder="例如：英文豪华版 / KS 典藏版"></label>
+        <label class="field"><span>存放位置</span><input id="copyLocInput" placeholder="客厅 / 卧室" value="${esc(realGame.location || '')}"></label>
+        <label class="field"><span>备注</span><input id="copyNoteInput" placeholder="塑封 / 带扩 / 异画…"></label>
+        <div class="span-2 form-actions">
+          <button class="btn btn-gold btn-sm" type="submit">＋ 添加这盒版本</button>
+        </div>
+      </form>
+    `;
+
+    $$('[data-cp-preset]', $('#copyPresetPills')).forEach((b) => {
+      b.addEventListener('click', () => { $('#copyNameInput').value = b.dataset.cpPreset; });
+    });
+    $$('[data-del-copy]', $('#copiesModalBody')).forEach((b) => {
+      b.addEventListener('click', () => {
+        realGame.ownedCopies.splice(Number(b.dataset.delCopy), 1);
+        saveOverride(realGame.docId, realGame);
+        if (state.selectedDraft && state.selectedDraft.docId === realGame.docId) {
+          state.selectedDraft.ownedCopies = clone(realGame.ownedCopies);
+        }
+        paint();
+        renderAll();
+      });
+    });
+    $('#addCopyForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const ed = ($('#copyNameInput').value || '').trim();
+      if (!ed) return;
+      realGame.ownedCopies.push({
+        id: `C-${Date.now().toString(36)}`,
+        editionName: ed,
+        location: ($('#copyLocInput').value || '').trim(),
+        note: ($('#copyNoteInput').value || '').trim(),
+      });
+      saveOverride(realGame.docId, realGame);
+      if (state.selectedDraft && state.selectedDraft.docId === realGame.docId) {
+        state.selectedDraft.ownedCopies = clone(realGame.ownedCopies);
+      }
+      $('#copiesModalTitle').textContent = `我拥有的版本（${realGame.ownedCopies.length}）`;
+      paint();
+      renderAll();
+      showToast(`已添加版本「${ed}」`);
+    });
+  };
+
+  paint();
+  $('#copiesOverlay').hidden = false;
+}
+function closeCopiesModal() { $('#copiesOverlay').hidden = true; }
 
 /* =========================================================================
    LEVEL 0: CONTINUOUS 3D PENTAGON BOOKCASE ROOM (Game Families)
@@ -486,7 +659,7 @@ function renderPentagonRoom() {
   $$('.bucket-pill', pillBar).forEach((btn) => btn.addEventListener('click', () => jumpToWall(Number(btn.dataset.wallIdx))));
 
   const realCnt = families.filter((f) => f.hasRealVisuals).length;
-  $('#shelfSummaryText').textContent = `${families.length} 大类 · ${filteredGames.length} 盒 · 实拍图鉴 ${realCnt}`;
+  $('#shelfSummaryText').textContent = `${families.length} 款 · 实拍图鉴 ${realCnt}`;
 
   $$('.wall-scroll-body', $('#pentagonStage')).forEach((el) => {
     const idx = Number(el.dataset.wallIdx);
@@ -501,21 +674,20 @@ function renderPentagonRoom() {
           const g = fam.lead;
           const rankHtml = fam.rank ? `<span class="box-rank ${fam.rank <= 100 ? 'top100' : ''}">#${fam.rank}</span>` : '';
           const ratingHtml = fam.rating > 0 ? `<span class="box-rating">${fam.rating.toFixed(1)}</span>` : '';
-          const leftTag = fam.hasRealVisuals ? `<span class="box-micro-tag real">实拍图</span>` : (findUnboxEntry(g) ? `<span class="box-micro-tag">3D开盒</span>` : '');
-          const rightTag = fam.totalBoxes > 1 ? `<span class="box-micro-tag fam">${fam.totalBoxes} 盒</span>` : '';
-          const subBits = [g.playerRange, fam.weight ? `重${fam.weight.toFixed(1)}` : ''].filter(Boolean);
+          const pBadge = shortPlayerBadge(g);
+          const leftBottomHtml = pBadge ? `<span class="box-players">${esc(pBadge)}</span>` : '<span></span>';
+          const rightBottomHtml = fam.hasRealVisuals ? `<span class="box-micro-tag real">实拍图</span>` : (findUnboxEntry(g) ? `<span class="box-micro-tag">3D</span>` : '');
 
-          return `<div class="box-tile ${fam.totalBoxes > 1 ? 'is-family' : ''}" data-id="${esc(g.docId)}" role="button" tabindex="0" title="${esc(fam.familyName)}">
+          return `<div class="box-tile" data-id="${esc(g.docId)}" role="button" tabindex="0" title="${esc(fam.familyName)}">
             <div class="box-cover-frame">
               ${renderCoverImg(g)}
               <div class="hold-progress-ring"></div>
               ${rankHtml}
               ${ratingHtml}
-              ${(leftTag || rightTag) ? `<div class="box-corner-stack">${leftTag}<span></span>${rightTag}</div>` : ''}
+              ${(pBadge || rightBottomHtml) ? `<div class="box-corner-stack">${leftBottomHtml}${rightBottomHtml}</div>` : ''}
             </div>
             <div class="box-caption">
               <div class="box-title">${esc(fam.familyName)}</div>
-              <div class="box-sub">${esc(subBits.join(' · ') || (fam.year ? String(fam.year) : ''))}</div>
             </div>
           </div>`;
         }).join('')
@@ -527,7 +699,7 @@ function renderPentagonRoom() {
           <div class="wall-badge"><span class="wall-badge-dot"></span><span>${w.label}书架</span></div>
           <span class="wall-face-index">${idx + 1} / 5 面</span>
         </div>
-        <div class="wall-meta">${list.length} 类</div>
+        <div class="wall-meta">${list.length} 款</div>
       </div>
       <div class="wall-scroll-body" data-wall-idx="${idx}"><div class="shelf-row">${tilesHtml}</div></div>
     </section>`;
@@ -628,10 +800,13 @@ function initGlobalGestureHandlers() {
   const room = $('#pentagonRoom');
   const shelfView = $('#view-shelf');
 
+  // Block native HTML5 image/element dragging inside the room so mouse drags always rotate cleanly
+  room.addEventListener('dragstart', (e) => e.preventDefault());
+
   // Single unified pointerdown on the ENTIRE shelf view:
-  // Works from ANY pixel (box cover, wood frame, header, side walls, empty background)!
+  // Works from ANY pixel (box cover, gaps between boxes, wood frame, header, side walls, empty background)!
   shelfView.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('button, a, input, select, .compass-edge')) return;
+    if (e.button !== 0 || e.target.closest('button, a, input, select, .compass-edge, .sold-archive-link')) return;
     clearGestureTimers();
     stopAngleAnim();
 
@@ -656,7 +831,7 @@ function initGlobalGestureHandlers() {
       gesture.docId = tile.dataset.id;
       gesture.pressAnimTimer = setTimeout(() => {
         if (gesture.mode === 'pending-box' && gesture.tileEl === tile) tile.classList.add('is-pressing');
-      }, 85);
+      }, 95);
       gesture.holdTimer = setTimeout(() => startBoxLiftDrag(), LONG_PRESS_MS);
     } else {
       gesture.mode = 'pending-room';
@@ -676,12 +851,12 @@ function initGlobalGestureHandlers() {
     const dt = Math.max(1, now - gesture.lastT);
 
     if (gesture.mode === 'pending-box' || gesture.mode === 'pending-room') {
-      if (Math.hypot(dx, dy) > 5) {
-        if (Math.abs(dx) > Math.abs(dy) * 1.05) {
-          // Immediately transition into 1:1 continuous 3D pentagon spin!
+      if (Math.hypot(dx, dy) > 6) {
+        if (Math.abs(dx) > Math.abs(dy) * 0.85) {
+          // Immediately lock pointer capture to room so dragging over/between game boxes never cancels!
           beginContinuousPan(gesture.startX);
+          try { room.setPointerCapture(e.pointerId); } catch {}
         } else if (gesture.mode === 'pending-box') {
-          // Vertical scroll on active wall: release to native scroll
           clearGestureTimers();
           if (gesture.tileEl) gesture.tileEl.classList.remove('is-pressing');
           gesture.mode = 'idle';
@@ -689,7 +864,6 @@ function initGlobalGestureHandlers() {
           gesture.tileEl = null;
           return;
         } else {
-          // Vertical drag on background/side wall: release cleanly
           gesture.mode = 'idle';
           gesture.pointerId = null;
           return;
@@ -818,10 +992,9 @@ function openQuickInfo(docId) {
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
-        <div class="quick-stats-grid">
+        <div class="quick-stats-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
           <div class="score-box"><div class="score-label">BGG 排名</div><div class="score-val gold">${g.rank ? `#${g.rank}` : '—'}</div></div>
           <div class="score-box"><div class="score-label">BGG 评分</div><div class="score-val ok">${rating > 0 ? rating.toFixed(2) : '—'}</div></div>
-          <div class="score-box"><div class="score-label">重度</div><div class="score-val">${g.weight ? Number(g.weight).toFixed(2) : (DIFF_LABELS[g.difficulty] || '—')}</div></div>
           <div class="score-box"><div class="score-label">人数 · 时长</div><div class="score-val" style="font-size:13px">${esc(playersTxt)} · ${esc(timeTxt)}</div></div>
         </div>
       </div>
@@ -831,11 +1004,14 @@ function openQuickInfo(docId) {
       <div class="pill-row">
         <span class="pill gold">${esc(bucketMeta(g.bucket).label)}</span>
         ${g.location ? `<span class="pill">${esc(g.location)}</span>` : ''}
+        ${g.status === 'sold' ? '<span class="pill">已出 · 曾经拥有</span>' : ''}
         ${g.hasRealVisuals ? `<span class="pill ok">含实拍配件图</span>` : ''}
-        ${g.internalExpansions && g.internalExpansions.length ? `<span class="pill gold">含 ${g.internalExpansions.length} 个扩展</span>` : ''}
+        ${(g.ownedCopies || []).map((cp) => `<span class="pill gold">${esc(cp.editionName)}</span>`).join('')}
       </div>
       <div class="quick-cta-bar">
         <div class="pill-row">
+          <button id="quickSoldBtn" class="btn btn-ghost btn-sm" type="button">${g.status === 'sold' ? '恢复拥有' : '标为已出'}</button>
+          <button id="quickCopiesBtn" class="btn btn-ghost btn-sm" type="button">＋ 多盒版本</button>
           ${g.bggId ? `<a class="btn btn-ghost btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}" target="_blank" rel="noopener">BGG ↗</a>` : ''}
           <button id="quickShareBtn" class="btn btn-ghost btn-sm" type="button">复制链接</button>
         </div>
@@ -847,6 +1023,8 @@ function openQuickInfo(docId) {
   $('#quickInfoOverlay').hidden = false;
   $('#closeQuickInfoBtn').addEventListener('click', closeQuickInfo);
   $('#quickShareBtn').addEventListener('click', () => copyShareUrl(g));
+  $('#quickSoldBtn').addEventListener('click', () => { const isSold = g.status === 'sold'; closeQuickInfo(); toggleGameSold(g.docId, !isSold); });
+  $('#quickCopiesBtn').addEventListener('click', () => { openCopiesModal(g); });
   $('#quickTakeToTableBtn').addEventListener('click', () => { closeQuickInfo(); openTabletop(g.docId); });
   $$('[data-open-box]', $('#quickInfoContent')).forEach((b) => {
     b.addEventListener('click', () => { closeQuickInfo(); openTabletop(b.dataset.openBox); });
@@ -1298,12 +1476,14 @@ async function renderTabletopPage() {
         <div class="tabletop-micro-stats">
           ${g.rank ? `<span class="stat-badge gold">#${g.rank}</span>` : ''}
           ${rating > 0 ? `<span class="stat-badge ok">★ ${rating.toFixed(1)}</span>` : ''}
-          ${g.weight ? `<span class="stat-badge">重 ${Number(g.weight).toFixed(1)}</span>` : ''}
           ${playersTxt ? `<span class="stat-badge">${esc(playersTxt)}</span>` : ''}
           ${timeTxt ? `<span class="stat-badge">${esc(timeTxt)}</span>` : ''}
+          ${g.status === 'sold' ? '<span class="stat-badge">曾经拥有（已出）</span>' : ''}
         </div>
       </div>
       <div class="tabletop-actions">
+        <button id="detailCopiesBtn" class="btn btn-ghost btn-sm" type="button">${(g.ownedCopies && g.ownedCopies.length) ? `版本 (${g.ownedCopies.length})` : '＋ 多盒版本'}</button>
+        <button id="detailSoldBtn" class="btn ${g.status === 'sold' ? 'btn-gold' : 'btn-ghost'} btn-sm" type="button">${g.status === 'sold' ? '恢复到书架' : '已出'}</button>
         ${unbox ? `<a class="btn btn-gold btn-sm" href="${esc(unbox.url)}">3D 翻牌展厅 →</a>` : ''}
         ${g.bggId ? `<a class="btn btn-ghost btn-sm" href="https://boardgamegeek.com/boardgame/${g.bggId}" target="_blank" rel="noopener">BGG ↗</a>` : ''}
         ${g.gdriveFolderUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(g.gdriveFolderUrl)}" target="_blank" rel="noopener">网盘 ↗</a>` : ''}
@@ -1313,10 +1493,11 @@ async function renderTabletopPage() {
     </div>
 
     <div class="tabletop-surface">
+      ${(g.ownedCopies && g.ownedCopies.length) ? `<div class="copies-bar" style="margin:0 0 12px"><span style="font-size:11.5px;color:var(--gold)">已收版本：</span>${g.ownedCopies.map((cp) => `<span class="pill gold">${esc(cp.editionName)}${cp.location ? ` · ${esc(cp.location)}` : ''}</span>`).join('')}</div>` : ''}
       <div class="level-heading">
         <div class="level-heading-title">
           <span class="level-step-dot">1</span>
-          <span>基础版 · 扩展 · 同系列盒装（${boxColumns.length} 盒分列）</span>
+          <span>基础版 · 扩展 · 同系列</span>
         </div>
       </div>
       <div class="boxes-columns" id="boxColumnsStrip">${boxColsHtml}</div>
@@ -1333,6 +1514,8 @@ async function renderTabletopPage() {
 
   // Bind Topbar
   $('#backToShelfBtn').addEventListener('click', () => closeTabletop());
+  $('#detailCopiesBtn').addEventListener('click', () => openCopiesModal(g));
+  $('#detailSoldBtn').addEventListener('click', () => toggleGameSold(g.docId, g.status !== 'sold'));
   $('#copyShareBtn').addEventListener('click', () => copyShareUrl(g));
   $('#toggleDetailEditBtn').addEventListener('click', () => {
     state.editMode = !state.editMode;
@@ -1780,19 +1963,40 @@ function renderTicketList() {
     </div>`;
   }).join('');
 
-  $$('[data-toggle-ticket]', wrap).forEach((btn) => btn.addEventListener('click', () => {
+  $$('[data-toggle-ticket]', wrap).forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.toggleTicket;
     const arr = loadTickets();
-    const hit = arr.find((x) => x.id === btn.dataset.toggleTicket);
-    if (hit) {
-      hit.status = hit.status === 'done' ? 'open' : 'done';
-      saveTickets(arr);
-      renderTicketList();
-    }
-  }));
-  $$('[data-del-ticket]', wrap).forEach((btn) => btn.addEventListener('click', () => {
-    const arr = loadTickets().filter((x) => x.id !== btn.dataset.delTicket);
+    const hit = arr.find((x) => x.id === id);
+    if (!hit) return;
+    const nextStatus = hit.status === 'done' ? 'open' : 'done';
+    hit.status = nextStatus;
     saveTickets(arr);
     renderTicketList();
+    try {
+      const r = await fetch(`/api/tickets/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (Array.isArray(d.tickets)) saveTickets(d.tickets);
+        setSyncLabel(d.mode);
+      }
+    } catch {}
+  }));
+  $$('[data-del-ticket]', wrap).forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.delTicket;
+    saveTickets(loadTickets().filter((x) => x.id !== id));
+    renderTicketList();
+    try {
+      const r = await fetch(`/api/tickets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (r.ok) {
+        const d = await r.json();
+        if (Array.isArray(d.tickets)) saveTickets(d.tickets);
+        setSyncLabel(d.mode);
+      }
+    } catch {}
     showToast('已删除工单');
   }));
   $$('[data-jump-doc]', wrap).forEach((btn) => btn.addEventListener('click', () => {
@@ -1819,12 +2023,40 @@ function buildTicketsMarkdown(onlyOpen = true) {
   return lines.join('\n');
 }
 
+function setSyncLabel(mode) {
+  const el = $('#ticketSyncStatus');
+  if (!el) return;
+  el.textContent = mode === 'firestore'
+    ? '云端 Firestore 实时同步 · 自动定位当前页面与游戏'
+    : '后台自动同步（本地缓存）· 自动定位当前页面与游戏';
+}
+
+async function syncTicketsWithBackend() {
+  try {
+    const local = loadTickets();
+    const res = await fetch('/api/tickets/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tickets: local }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.tickets)) {
+        saveTickets(data.tickets);
+        setSyncLabel(data.mode);
+        if (!$('#ticketOverlay').hidden && ticketUi.activeTab === 'list') renderTicketList();
+      }
+    }
+  } catch {}
+}
+
 function bindTicketEvents() {
   updateTicketBadges();
-  $('#ticketFab').addEventListener('click', () => openTicketDrawer('new'));
+  $('#ticketFab').addEventListener('click', () => { openTicketDrawer('new'); syncTicketsWithBackend(); });
   $('#ticketsTopBtn').addEventListener('click', () => {
     const hasOpen = loadTickets().some((t) => t.status !== 'done');
     openTicketDrawer(hasOpen ? 'list' : 'new');
+    syncTicketsWithBackend();
   });
   $('#closeTicketBtn').addEventListener('click', closeTicketDrawer);
   $('#ticketOverlay').addEventListener('click', (e) => { if (e.target.id === 'ticketOverlay') closeTicketDrawer(); });
@@ -1849,7 +2081,7 @@ function bindTicketEvents() {
     }
   });
 
-  $('#ticketForm').addEventListener('submit', (e) => {
+  $('#ticketForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const note = ($('#ticketNoteInput').value || '').trim();
     if (!note) return;
@@ -1872,7 +2104,22 @@ function bindTicketEvents() {
     saveTickets(arr);
     $('#ticketNoteInput').value = '';
     setTicketTab('list');
-    showToast('已记录修改工单');
+    try {
+      const r = await fetch('/api/tickets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(item),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (Array.isArray(d.tickets)) saveTickets(d.tickets);
+        setSyncLabel(d.mode);
+        renderTicketList();
+        showToast(d.mode === 'firestore' ? '工单已同步到云端后台' : '工单已同步到后台');
+        return;
+      }
+    } catch {}
+    showToast('已记录工单（本地暂存）');
   });
 
   $('#copyTicketsMdBtn').addEventListener('click', async () => {
@@ -1946,6 +2193,10 @@ function bindEvents() {
   $('#closePileModalBtn').addEventListener('click', closePileModal);
   $('#cardZoomOverlay').addEventListener('click', (e) => { if (e.target.id === 'cardZoomOverlay') closeZoom(); });
   $('#closeZoomBtn').addEventListener('click', closeZoom);
+  $('#copiesOverlay').addEventListener('click', (e) => { if (e.target.id === 'copiesOverlay') closeCopiesModal(); });
+  $('#closeCopiesBtn').addEventListener('click', closeCopiesModal);
+  $('#openSoldViewBtn').addEventListener('click', () => { setActiveView('sold'); renderSoldView(); });
+  $('#backFromSoldBtn').addEventListener('click', () => { setActiveView('shelf'); renderPentagonRoom(); });
 
   $('#addGameBtn').addEventListener('click', () => { $('#addOverlay').hidden = false; });
   $('#closeAddBtn').addEventListener('click', () => { $('#addOverlay').hidden = true; });
@@ -1975,10 +2226,12 @@ function bindEvents() {
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     if (e.key === 'Escape') {
       if (!$('#ticketOverlay').hidden) closeTicketDrawer();
+      else if (!$('#copiesOverlay').hidden) closeCopiesModal();
       else if (!$('#cardZoomOverlay').hidden) closeZoom();
       else if (!$('#pileModalOverlay').hidden) closePileModal();
       else if (!$('#quickInfoOverlay').hidden) closeQuickInfo();
       else if (!$('#addOverlay').hidden) $('#addOverlay').hidden = true;
+      else if (state.activeView === 'sold') setActiveView('shelf');
       else if (state.activeView === 'detail') closeTabletop();
       return;
     }
@@ -2014,6 +2267,24 @@ async function init() {
     renderLocationOptions();
     renderAll();
     syncRouteFromUrl();
+
+    // Background sync overrides (已出/多盒版本) & work tickets from server/Firestore
+    Promise.all([
+      fetch('/api/overrides').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      syncTicketsWithBackend(),
+    ]).then(([ovData]) => {
+      if (ovData && ovData.ok && ovData.overrides && typeof ovData.overrides === 'object') {
+        const localOv = loadOverrides();
+        const mergedOv = { ...localOv, ...ovData.overrides };
+        localStorage.setItem(LOCAL_OVERRIDE_KEY, JSON.stringify(mergedOv));
+        if (Array.isArray(ovData.deleted)) {
+          localStorage.setItem(LOCAL_DELETED_KEY, JSON.stringify(ovData.deleted));
+        }
+        state.games = mergeLocalEdits(seed);
+        renderLocationOptions();
+        renderAll();
+      }
+    });
   } catch (err) {
     console.error(err);
     $('#pentagonStage').innerHTML = `<div class="empty-state">加载失败：${esc(err.message)}</div>`;

@@ -114,6 +114,21 @@
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4.5L13 10l-5.5 5.5"/></svg>
         </button>
       </div>
+      <div class="shelf-subtle-foot">
+        <button id="openSoldViewBtn" class="sold-archive-link" type="button" hidden>曾经拥有 / 已出 (<span id="soldCountFoot">0</span>)</button>
+      </div>
+    </section>
+
+    <!-- 曾经拥有 / 已出 单独归档视图（不显眼） -->
+    <section id="view-sold" class="view">
+      <div class="sold-header">
+        <div>
+          <h2>曾经拥有（已出）</h2>
+          <p class="sold-sub">已从五边形主书架移出的桌游，随时可点击「恢复到书架」。</p>
+        </div>
+        <button id="backFromSoldBtn" class="btn btn-sm" type="button">← 返回五边形书架</button>
+      </div>
+      <div id="soldList" class="collection-list"></div>
     </section>
 
     <!-- 紧凑总表视图 -->
@@ -219,7 +234,7 @@
     <div class="modal-sheet modal-sheet-ticket" role="dialog" aria-modal="true" aria-labelledby="ticketModalTitle">
       <div class="modal-header">
         <div>
-          <div class="modal-kicker">全站意见记录 · 自动定位当前页面与游戏</div>
+          <div class="modal-kicker" id="ticketSyncStatus">后台自动同步 · 自动定位当前页面与游戏</div>
           <h2 id="ticketModalTitle">修改工单</h2>
         </div>
         <button id="closeTicketBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)">
@@ -275,6 +290,22 @@
         </div>
         <div id="ticketItemsList" class="ticket-items-list"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- 多盒版本管理弹窗 -->
+  <div id="copiesOverlay" class="modal-overlay modal-overlay-top" hidden>
+    <div class="modal-sheet modal-sheet-sm" role="dialog" aria-modal="true" aria-labelledby="copiesModalTitle">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker" id="copiesModalKicker">多盒 / 不同版本管理</div>
+          <h2 id="copiesModalTitle">我拥有的版本</h2>
+        </div>
+        <button id="closeCopiesBtn" class="icon-btn" type="button" aria-label="关闭 (Esc)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div id="copiesModalBody" class="modal-body"></div>
     </div>
   </div>
 
